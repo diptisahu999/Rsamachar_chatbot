@@ -170,3 +170,50 @@ def test_chat_stream_endpoint_emits_sse_events():
         assert "event: delta" in raw
         assert "event: done" in raw
         assert "6057" in raw
+
+
+def test_chat_uses_rsamachar_remote_search_without_calling_llm():
+    from app.article_service import normalize_article
+
+    sample_path = Path(__file__).resolve().parent.parent / "data" / "sample_articles.json"
+    settings = Settings(
+        rsamachar_api_url="http://127.0.0.1:9/unreachable",
+        sample_articles_path=sample_path,
+        llm_provider="anthropic",
+        anthropic_auth_token="sk-test",
+        enable_web_search=False,
+        request_timeout_seconds=0.2,
+    )
+
+    class StubArticleService(ArticleService):
+        async def search_remote(self, search: str, limit: int = 10, offset: int = 0):
+            assert search == "cricket"
+            return [
+                normalize_article(
+                    {
+                        "id": 6015,
+                        "title": "जानसेन को NOC देने से इनकार की खबरों पर CSA की सफाई",
+                        "is_breaking": "1",
+                        "description": "<p>क्रिकेट साउथ अफ्रीका ने इस मामले पर बयान जारी किया है।</p>",
+                        "full_url": "https://rsamachar.com/sports/news/csa-statement-jansen-noc",
+                        "category": {"name": "खेल", "slug": "sports"},
+                    }
+                )
+            ]
+
+    class FailIfCalledLLM(LLMService):
+        async def generate_answer(self, *args, **kwargs):
+            raise AssertionError("LLM should NOT be called when Rsamachar API returns an article")
+
+    app = create_app(
+        settings=settings,
+        article_service=StubArticleService(settings),
+        llm_service=FailIfCalledLLM(settings),
+    )
+    with TestClient(app) as client:
+        res = client.post("/api/chat", json={"message": "cricket news"})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["mode"] == "rsamachar-api"
+        assert data["articles"][0]["id"] == 6015
+        assert "जानसेन" in data["reply"]

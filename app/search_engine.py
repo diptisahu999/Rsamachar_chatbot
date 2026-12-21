@@ -392,6 +392,12 @@ def _extract_keywords(query: str) -> list[str]:
     return keywords
 
 
+def extract_remote_search_term(query: str) -> str:
+    """Extract clean core search keywords for Rsamachar API's ?search= query param."""
+    tokens = [tok for tok in _TOKEN_RE.findall(query) if len(tok) >= 2 and tok.lower() not in _STOPWORDS]
+    return " ".join(tokens) if tokens else query.strip()
+
+
 def detect_intent(query: str, category_filter: str | None = None) -> tuple[str, str | None]:
     """Classify the user's intent and optional target category slug."""
     q_low = query.strip().lower()
@@ -519,7 +525,7 @@ class ArticleSearchEngine:
             roman_cat = normalize_latin_query(romanize_devanagari(art.category.name))
             search_blob = (
                 f"{art.title} {art.title} {art.category.name} {art.category.slug} "
-                f"{art.clean_text} {roman_title} {roman_title} {roman_cat} {roman_body}"
+                f"{art.full_url} {art.clean_text} {roman_title} {roman_title} {roman_cat} {roman_body}"
             ).lower()
             tf = _char_wb_ngrams(search_blob)
             for gram in tf:
@@ -846,11 +852,7 @@ class ArticleSearchEngine:
         elif language == "hinglish":
             reply = f"📰 **{top_art.title}** ({top_art.category.name})\n\n{answer_body}"
         else:
-            reply = (
-                f"📰 **{top_art.title}** (Category: {top_art.category.name})\n\n"
-                f"{answer_body}\n\n"
-                "(Note: Article text is in Hindi from Rsamachar. Add an OpenAI or Gemini API key in .env for automatic English translation/summarization.)"
-            )
+            reply = f"📰 **{top_art.title}** ({top_art.category.name})\n\n{answer_body}"
 
         if len(matched) > 1:
             related_header = {

@@ -23,7 +23,7 @@ from app.models import (
     ChatResponse,
     HealthResponse,
 )
-from app.search_engine import ArticleSearchEngine, detect_intent, detect_language
+from app.search_engine import ArticleSearchEngine, detect_intent, detect_language, extract_remote_search_term
 from app.web_search import WebSearchService
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -198,29 +198,34 @@ def create_app(
                 category_slug=target_category,
                 top_k=4,
             )
-            if art_svc.feed_source == "live_api" and (not matched or matched[0][1] < 1.0):
-                remote_hits = await art_svc.search_remote(search=query, limit=10, offset=0)
+            # If local cache had no strong match, query the live Rsamachar ?search= API directly.
+            if not matched or matched[0][1] < 1.0:
+                remote_term = extract_remote_search_term(query)
+                remote_hits = await art_svc.search_remote(search=remote_term, limit=10, offset=0)
                 if remote_hits:
-                    seen_ids = {a.id for a in remote_hits}
-                    merged = remote_hits + [a for a in articles if a.id not in seen_ids]
-                    matched = search_engine.search(
-                        merged,
-                        query=query,
-                        category_slug=target_category,
-                        top_k=4,
-                    )
+                    if target_category:
+                        remote_hits = [
+                            a for a in remote_hits if a.category.slug.lower() == target_category.lower()
+                        ]
+                    if remote_hits:
+                        # Trust the Rsamachar API's own ?search= matches directly.
+                        matched = [(a, 2.0) for a in remote_hits[:4]]
 
         matched_articles = [art for art, _ in matched]
         cards = [search_engine.to_card(art, score) for art, score in matched]
         source_label = art_svc.feed_source
 
+        # Only invoke Web Search + LLM when Rsamachar API did NOT return any matching article.
         web_results = []
-        if not matched_articles and intent == "search" and cfg.enable_web_search:
-            web_results = await web_svc.search(query=query, language=language)
-            if web_results:
-                matched_articles = web_svc.to_articles(web_results)
-                cards = web_svc.to_cards(web_results)
-                source_label = "web_search"
+        should_use_llm = False
+        if not matched_articles and intent == "search":
+            should_use_llm = True
+            if cfg.enable_web_search:
+                web_results = await web_svc.search(query=query, language=language)
+                if web_results:
+                    matched_articles = web_svc.to_articles(web_results)
+                    cards = web_svc.to_cards(web_results)
+                    source_label = "web_search"
 
         extractive_reply, suggestions = search_engine.build_extractive_reply(
             query=query,
@@ -231,7 +236,7 @@ def create_app(
             category_slug=target_category,
         )
         fallback_reply = web_svc.format_fallback_reply(query, web_results, language) if web_results else extractive_reply
-        fallback_mode = "web-search" if web_results else "hybrid-search"
+        fallback_mode = "web-search" if web_results else "rsamachar-api"
 
         return {
             "query": query,
@@ -244,7 +249,7 @@ def create_app(
             "fallback_reply": fallback_reply,
             "fallback_mode": fallback_mode,
             "source": source_label,
-            "skip_llm": False,
+            "skip_llm": not should_use_llm,
         }
 
     @app.post("/api/chat", response_model=ChatResponse)
