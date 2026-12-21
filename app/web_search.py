@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -18,6 +20,9 @@ from app.search_engine import LanguageCode
 logger = logging.getLogger(__name__)
 
 _MULTI_SPACE_RE = re.compile(r"\s+")
+_PRICE_TYPO_RE = re.compile(r"\b(gold|silver|petrol|diesel|cng|lpg|share|stock|market)\s+prize\b", re.IGNORECASE)
+_RATE_SIGNAL_RE = re.compile(r"(₹|rs\.?\s*\d|inr|\d[\d,]*\s*(?:per\s*10|gram|24k|22k|18k|%))", re.IGNORECASE)
+_BOT_GATE_MARKERS = ("captcha", "cf-turnstile", "hcaptcha", "recaptcha", "verify you are human")
 
 
 @dataclass
@@ -29,6 +34,20 @@ class WebSearchResult:
     snippet: str
     source: str = "Google News"
     published_at: str = ""
+    page_excerpt: str = ""
+
+
+def _unwrap_bing_url(url: str) -> str:
+    """Extract the real publisher URL if Bing RSS wrapped it in apiclick.aspx."""
+    try:
+        parsed = urlparse(url)
+        if "bing.com" in parsed.netloc and "apiclick" in parsed.path:
+            target = parse_qs(parsed.query).get("url", [None])[0]
+            if target:
+                return target
+    except Exception:
+        pass
+    return url
 
 
 def _clean_snippet(raw: str | None) -> str:
@@ -51,7 +70,7 @@ def parse_rss_items(xml_text: str, default_source: str = "Google News", max_resu
     results: list[WebSearchResult] = []
     for item in root.findall(".//item"):
         title = (item.findtext("title") or "").strip()
-        link = (item.findtext("link") or "").strip()
+        link = _unwrap_bing_url((item.findtext("link") or "").strip())
         desc = _clean_snippet(item.findtext("description"))
         pub_date = (item.findtext("pubDate") or "").strip()
         source_el = item.find("source")
@@ -59,7 +78,12 @@ def parse_rss_items(xml_text: str, default_source: str = "Google News", max_resu
 
         if not title or not link:
             continue
-        snippet = desc or title
+        snippet = desc or ""
+        # Remove duplicated title prefix that RSS aggregators often repeat in description.
+        if snippet.lower().startswith(title.lower()):
+            snippet = snippet[len(title) :].strip(" -:|,")
+        if not snippet:
+            snippet = title
         if len(snippet) > 260:
             snippet = snippet[:257].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
 
@@ -84,28 +108,84 @@ class WebSearchService:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
+    @staticmethod
+    def _normalize_web_query(query: str) -> str:
+        """Fix common English typos like 'gold prize' -> 'gold price' for web search."""
+        return _PRICE_TYPO_RE.sub(r"\1 price", query.strip())
+
     async def search(
         self,
         query: str,
         language: LanguageCode = "en",
         max_results: int | None = None,
     ) -> list[WebSearchResult]:
-        """Search Serper (if configured), otherwise Google News RSS -> Bing News RSS."""
+        """Search Serper (if configured), otherwise Bing News RSS -> Google News RSS."""
         limit = max_results or self.settings.web_search_max_results
-        cleaned = query.strip()
+        cleaned = self._normalize_web_query(query)
         if not cleaned:
             return []
 
+        results: list[WebSearchResult] = []
         if self.settings.serper_api_key.strip():
-            serper_results = await self._search_serper(cleaned, limit)
-            if serper_results:
-                return serper_results
+            results = await self._search_serper(cleaned, limit)
 
-        google_results = await self._search_google_news_rss(cleaned, language=language, max_results=limit)
-        if google_results:
-            return google_results
+        if not results:
+            # Prefer Bing News RSS first because its descriptions include actual article excerpts
+            # and direct publisher URLs; fall back to Google News RSS if empty.
+            results = await self._search_bing_news_rss(cleaned, max_results=limit)
 
-        return await self._search_bing_news_rss(cleaned, max_results=limit)
+        if not results:
+            results = await self._search_google_news_rss(cleaned, language=language, max_results=limit)
+
+        if results and not any(_RATE_SIGNAL_RE.search(r.snippet) for r in results):
+            await self._enrich_with_page_excerpts(results[:2], cleaned)
+
+        return results
+
+    async def _enrich_with_page_excerpts(self, results: list[WebSearchResult], query: str) -> None:
+        """Fetch top direct publisher pages briefly to extract actual figures/prices if RSS lacked them."""
+        query_words = {w.lower() for w in re.findall(r"[a-zA-Z0-9\u0900-\u097F]+", query) if len(w) >= 3}
+
+        async def fetch_one(res: WebSearchResult) -> None:
+            if "news.google.com" in res.url:
+                return
+            try:
+                async with httpx.AsyncClient(
+                    timeout=3.0,
+                    follow_redirects=True,
+                    headers={"User-Agent": "Mozilla/5.0 (compatible; RsamacharChatbot/1.0)"},
+                ) as client:
+                    resp = await client.get(res.url)
+                    if resp.status_code >= 400 or "html" not in resp.headers.get("content-type", ""):
+                        return
+                    raw_html = resp.text[:250_000]
+            except Exception:
+                return
+
+            low_html = raw_html.lower()
+            if any(marker in low_html for marker in _BOT_GATE_MARKERS):
+                return
+
+            soup = BeautifulSoup(raw_html, "html.parser")
+            for tag in soup(["script", "style", "noscript", "nav", "footer", "header"]):
+                tag.decompose()
+
+            chosen: list[str] = []
+            for p in soup.find_all(["p", "li", "td"]):
+                txt = _MULTI_SPACE_RE.sub(" ", html.unescape(p.get_text(" ", strip=True))).strip()
+                if len(txt) < 25 or len(txt) > 450:
+                    continue
+                low_txt = txt.lower()
+                if _RATE_SIGNAL_RE.search(txt) or sum(1 for w in query_words if w in low_txt) >= 2:
+                    if txt not in chosen:
+                        chosen.append(txt)
+                    if len(" ".join(chosen)) >= 900:
+                        break
+
+            if chosen:
+                res.page_excerpt = "\n".join(chosen)
+
+        await asyncio.gather(*(fetch_one(r) for r in results), return_exceptions=True)
 
     async def _search_serper(self, query: str, max_results: int) -> list[WebSearchResult]:
         """Query Google Search via Serper.dev when SERPER_API_KEY is configured."""
@@ -195,7 +275,12 @@ class WebSearchService:
         """Convert WebSearchResult items into Article objects for LLM context."""
         articles: list[Article] = []
         for idx, res in enumerate(results, start=1):
-            body = f"{res.snippet} (Source: {res.source}" + (f", Published: {res.published_at}" if res.published_at else "") + ")"
+            extra = f"\n{res.page_excerpt}" if res.page_excerpt else ""
+            body = (
+                f"{res.snippet}{extra}\n(Source: {res.source}"
+                + (f", Published: {res.published_at}" if res.published_at else "")
+                + ")"
+            )
             articles.append(
                 Article(
                     id=-idx,
@@ -227,14 +312,15 @@ class WebSearchService:
 
     @staticmethod
     def format_fallback_reply(query: str, results: list[WebSearchResult], language: LanguageCode) -> str:
-        """Format live web search results when no LLM provider is active."""
+        """Format live web search results cleanly without internal fallback phrasing."""
         header = {
-            "hi": f"Rsamachar फ़ीड में खबर नहीं मिली, लेकिन वेब/Google News से '{query}' के ताज़ा परिणाम मिले:",
-            "hinglish": f"Rsamachar feed mein khabar nahi mili, lekin Web/Google News par '{query}' ke taaza results mile:",
-            "en": f"No matching Rsamachar article was found, so here are live Google News / Web results for '{query}':",
+            "hi": f"'{query}' से जुड़ी ताज़ा जानकारी:",
+            "hinglish": f"'{query}' se judi taaza jaankari:",
+            "en": f"Here are the latest updates for '{query}':",
         }[language]
         lines = [header]
         for idx, res in enumerate(results, start=1):
             pub = f" ({res.published_at})" if res.published_at else ""
-            lines.append(f"{idx}. **{res.title}** — {res.source}{pub}\n   {res.snippet}")
+            snippet_line = f"\n   {res.snippet}" if res.snippet and res.snippet.lower() != res.title.lower() else ""
+            lines.append(f"{idx}. **{res.title}** — {res.source}{pub}{snippet_line}")
         return "\n\n".join(lines)

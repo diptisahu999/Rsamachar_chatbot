@@ -41,3 +41,4 @@ def test_web_search_conversions_and_fallback_reply():
 
     reply = WebSearchService.format_fallback_reply("gold price", results, "en")
     assert "78,500" in reply
+    assert "No matching Rsamachar article" not in reply

@@ -29,6 +29,8 @@ def test_call_anthropic_uses_custom_base_url_and_token():
     captured = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and str(request.url).endswith("/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "claude-sonnet-4-20250514"}]})
         captured["url"] = str(request.url)
         captured["auth"] = request.headers.get("authorization")
         captured["x_api_key"] = request.headers.get("x-api-key")
@@ -58,7 +60,7 @@ def test_call_anthropic_uses_custom_base_url_and_token():
 def test_generate_answer_general_fallback_when_no_articles():
     class FakeLLM(LLMService):
         async def _call_anthropic(self, system_prompt, user_prompt, history, transport=None):
-            assert "No matching article was found" in user_prompt
+            assert "today gold price" in user_prompt
             return "Gold prices vary daily by city; check MCX or local jewellers."
 
     svc = FakeLLM(Settings(llm_provider="anthropic", anthropic_auth_token="sk-test-token"))
@@ -78,8 +80,11 @@ def test_stream_anthropic_parses_sse_deltas():
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and str(request.url).endswith("/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "claude-3-7-sonnet-20250219"}]})
         body = json.loads(request.content.decode("utf-8"))
         assert body["stream"] is True
+        assert body["model"] == "claude-3-7-sonnet-20250219"
         return httpx.Response(200, content=sse_bytes, headers={"content-type": "text/event-stream"})
 
     svc = LLMService(
@@ -87,6 +92,7 @@ def test_stream_anthropic_parses_sse_deltas():
             llm_provider="anthropic",
             anthropic_base_url="https://api-router.opustokens.workers.dev",
             anthropic_auth_token="sk-test-token",
+            anthropic_model="auto",
         )
     )
 
@@ -95,6 +101,34 @@ def test_stream_anthropic_parses_sse_deltas():
 
     chunks = asyncio.run(collect())
     assert chunks == ["Hello ", "Rsamachar!"]
+
+
+def test_call_anthropic_retries_discovered_model_on_503_model_not_found():
+    tried_models = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and str(request.url).endswith("/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "claude-opus-4-5"}, {"id": "claude-sonnet-4-5"}]})
+        body = json.loads(request.content.decode("utf-8"))
+        tried_models.append(body["model"])
+        if body["model"] == "claude-sonnet-4-20250514":
+            return httpx.Response(
+                503,
+                json={"error": {"code": "model_not_found", "message": "Model is not available right now"}},
+            )
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "Working with discovered model"}]})
+
+    svc = LLMService(
+        Settings(
+            llm_provider="anthropic",
+            anthropic_base_url="https://api-router.opustokens.workers.dev",
+            anthropic_auth_token="sk-test-token",
+            anthropic_model="claude-sonnet-4-20250514",
+        )
+    )
+    reply = asyncio.run(svc._call_anthropic("sys", "q", [], transport=httpx.MockTransport(handler)))
+    assert reply == "Working with discovered model"
+    assert tried_models == ["claude-sonnet-4-20250514", "claude-sonnet-4-5"]
 
 
 def test_format_articles_context():

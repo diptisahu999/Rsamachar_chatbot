@@ -60,3 +60,7 @@ def test_multilingual_search_accuracy():
     # Hinglish query -> 92 crore cyber fraud BCCI article (6051)
     res_cyber = engine.search(articles, "Pune bank cyber fraud BCCI")
     assert res_cyber and res_cyber[0][0].id == 6051
+
+    # Unrelated price/prize queries must NOT false-positive match Bigg Boss prize money
+    assert engine.search(articles, "Today gold prize") == []
+    assert engine.search(articles, "Today gold price") == []

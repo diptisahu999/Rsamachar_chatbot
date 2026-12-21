@@ -109,13 +109,13 @@ _STOPWORDS = {
     "why", "how", "about", "tell", "me", "give", "show", "find", "news", "latest", "today",
     "a", "an", "in", "on", "at", "for", "of", "to", "from", "with", "by", "and", "or", "any",
     "please", "can", "you", "do", "does", "did", "have", "has", "article", "articles", "update",
-    "updates", "headline", "headlines",
+    "updates", "headline", "headlines", "new", "stay",
     # Hinglish
     "kya", "kaun", "kab", "kahan", "kaise", "kyu", "kyun", "kitna", "kitne", "kitni", "batao",
     "bataye", "bataiye", "dikhao", "dikhaye", "sunao", "hai", "hain", "tha", "the", "thi", "hua",
     "hui", "hue", "mein", "me", "par", "pe", "ko", "ka", "ki", "ke", "se", "aur", "ya", "koi",
     "khabar", "khabre", "khabren", "samachar", "aaj", "taza", "taaza", "baare", "bare", "wala",
-    "wali", "wale", "mile", "mila", "mili", "huaa",
+    "wali", "wale", "mile", "mila", "mili", "huaa", "nayi", "naya", "naye",
     # Hindi
     "क्या", "कौन", "कब", "कहाँ", "कहां", "कैसे", "क्यों", "कितना", "कितने", "कितनी", "बताओ",
     "बताएं", "बताइए", "दिखाओ", "है", "हैं", "था", "थे", "थी", "हुआ", "हुई", "हुए", "में", "पर",
@@ -188,6 +188,8 @@ _CONCEPT_EXPANSIONS: dict[str, list[str]] = {
     "bcci": ["bcci", "बीसीसीआई"],
     "pune": ["पुणे"],
     "court": ["कोर्ट", "अदालत", "फैसला"],
+    "high": ["हाई"],
+    "verdict": ["फैसला", "आदेश", "निर्णय"],
     "calcutta": ["कलकत्ता", "हाई कोर्ट"],
     "kolkata": ["कलकत्ता", "हाई कोर्ट"],
     "divorce": ["तलाक", "वैवाहिक", "पत्नी", "पति"],
@@ -199,6 +201,10 @@ _CONCEPT_EXPANSIONS: dict[str, list[str]] = {
     "ghar": ["घर", "फ्लैट"],
     "home": ["घर", "फ्लैट", "वैवाहिक"],
     "house": ["घर", "फ्लैट"],
+    "gold": ["सोना", "सोने", "गोल्ड", "gold"],
+    "silver": ["चांदी", "चाँदी", "सिल्वर", "silver"],
+    "petrol": ["पेट्रोल", "petrol"],
+    "diesel": ["डीजल", "diesel"],
     "national": ["राष्ट्रीय", "देश", "भारत"],
     "rashtriya": ["राष्ट्रीय"],
     "entertainment": ["मनोरंजन", "शो", "बिग बॉस"],
@@ -600,6 +606,19 @@ class ArticleSearchEngine:
         raw_tokens = [t.lower() for t in _TOKEN_RE.findall(query) if len(t) >= 2 and t.lower() not in _STOPWORDS]
         expanded_query = f"{query.lower()} {normalize_latin_query(query)} {' '.join(keywords)}".strip()
 
+        # Build concept groups (one per meaningful query token) to enforce multi-concept coverage.
+        concept_groups: list[list[str]] = []
+        for tok in raw_tokens:
+            group = [tok]
+            norm_tok = normalize_latin_query(tok)
+            if norm_tok != tok:
+                group.append(norm_tok)
+            for exp in _CONCEPT_EXPANSIONS.get(tok, []):
+                exp_low = exp.lower()
+                if exp_low not in group:
+                    group.append(exp_low)
+            concept_groups.append(group)
+
         q_vec = self._query_tfidf(expanded_query) if expanded_query else {}
 
         scored: list[tuple[Article, float]] = []
@@ -621,6 +640,26 @@ class ArticleSearchEngine:
                     score += 0.7
                     matched_keywords += 1
 
+            # Count how many distinct query concept groups matched this article
+            matched_concepts = 0
+            title_concept_hits = 0
+            for idx_grp, group in enumerate(concept_groups):
+                tok = raw_tokens[idx_grp]
+                norm_tok = normalize_latin_query(tok)
+                in_title = any(term in title_low or term in item.roman_title for term in group)
+                in_body = in_title or any(term in body_low or term in item.roman_blob for term in group)
+                if not in_body and len(norm_tok) >= 4:
+                    if (
+                        _partial_ratio(norm_tok, item.roman_title) >= 86
+                        or _partial_ratio(tok, title_low) >= 86
+                        or _partial_ratio(norm_tok, item.roman_blob[:1200]) >= 88
+                    ):
+                        in_body = True
+                if in_title:
+                    title_concept_hits += 1
+                if in_body:
+                    matched_concepts += 1
+
             # Fuzzy match for Hinglish / typo resilience on raw tokens
             for tok in raw_tokens:
                 norm_tok = normalize_latin_query(tok)
@@ -641,7 +680,15 @@ class ArticleSearchEngine:
             if art.is_live_blog:
                 score += 0.06
 
-            # Keep articles that have meaningful signal (or if browsing by filter/latest)
+            # Reject weak false positives (e.g. "gold prize" matching Bigg Boss "prize money" with 0 "gold" hits)
+            if concept_groups:
+                if len(concept_groups) == 1:
+                    if matched_concepts < 1 or score < 0.75:
+                        continue
+                else:
+                    if matched_concepts < 2 and not (title_concept_hits >= 1 and score >= 1.8):
+                        continue
+
             if not raw_tokens or score >= 0.35 or matched_keywords > 0:
                 scored.append((art, round(score, 3)))
 

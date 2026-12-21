@@ -22,6 +22,7 @@ class LLMService:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
         self.last_error: str | None = None
+        self._resolved_anthropic_model: str | None = None
 
     def active_provider(self) -> str | None:
         """Return the active configured LLM provider name or None."""
@@ -51,23 +52,23 @@ class LLMService:
         language: LanguageCode,
     ) -> tuple[str, str]:
         if articles:
+            is_web = any(a.id < 0 for a in articles)
             system_prompt = self._build_system_prompt(language, has_articles=True)
             context_block = self._format_articles_context(articles)
+            label = "Live Web Search Context" if is_web else "Rsamachar Articles Context"
             user_prompt = (
                 f"User Question: {query}\n\n"
-                f"Rsamachar Articles Context:\n{context_block}\n\n"
-                "Answer accurately using ONLY the context above. Include key facts, numbers, and names. "
-                "Do not invent facts not present in the articles."
+                f"{label}:\n{context_block}\n\n"
+                "Give a direct, concise, factual answer using ONLY the context above (including exact rates, dates, "
+                "numbers, and source names when available). Do not mention internal feed searches or missing articles."
             )
             return system_prompt, user_prompt
 
         system_prompt = self._build_system_prompt(language, has_articles=False)
         user_prompt = (
             f"User Question: {query}\n\n"
-            "Note: No matching article was found in the current Rsamachar news feed for this query. "
-            "Give a helpful, concise answer to the user. If they are asking for real-time live figures "
-            "(like today's live gold rate, live stock price, or live match score) that require real-time market data, "
-            "clearly note that the Rsamachar feed didn't have a matching article and don't fabricate today's exact live numbers."
+            "Give a helpful, concise, direct answer. If the user asks for live real-time prices or scores not available "
+            "without live market data, state that briefly without fabricating exact current numbers."
         )
         return system_prompt, user_prompt
 
@@ -237,6 +238,7 @@ class LLMService:
         system_prompt: str,
         user_prompt: str,
         history: list[ChatTurn],
+        model: str,
         stream: bool = False,
     ) -> dict:
         messages: list[dict[str, str]] = []
@@ -244,13 +246,96 @@ class LLMService:
             messages.append({"role": turn.role, "content": turn.content})
         messages.append({"role": "user", "content": user_prompt})
         return {
-            "model": self.settings.anthropic_model,
+            "model": model,
             "max_tokens": 700,
             "temperature": 0.2,
             "system": system_prompt,
             "messages": messages,
             "stream": stream,
         }
+
+    @staticmethod
+    def _rank_models(model_ids: list[str]) -> list[str]:
+        """Order discovered models preferring sonnet -> haiku -> opus -> claude -> others."""
+        def sort_key(mid: str) -> tuple[int, str]:
+            low = mid.lower()
+            if "sonnet" in low:
+                tier = 0
+            elif "haiku" in low:
+                tier = 1
+            elif "opus" in low:
+                tier = 2
+            elif "claude" in low:
+                tier = 3
+            else:
+                tier = 4
+            return (tier, low)
+
+        seen: set[str] = set()
+        unique = [m for m in model_ids if not (m in seen or seen.add(m))]
+        return sorted(unique, key=sort_key)
+
+    async def _discover_anthropic_models(
+        self,
+        client: httpx.AsyncClient,
+        headers: dict[str, str],
+    ) -> list[str]:
+        """Query GET {ANTHROPIC_BASE_URL}/v1/models and return ranked candidate model IDs."""
+        base_url = self.settings.anthropic_base_url.strip().rstrip("/") or "https://api.anthropic.com"
+        if base_url.endswith("/v1/messages"):
+            models_url = base_url[: -len("/messages")] + "/models"
+        elif base_url.endswith("/v1"):
+            models_url = f"{base_url}/models"
+        else:
+            models_url = f"{base_url}/v1/models"
+
+        try:
+            resp = await client.get(models_url, headers=headers)
+            if resp.status_code >= 400:
+                return []
+            data = resp.json()
+        except Exception:
+            return []
+
+        raw_list = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(raw_list, list) and isinstance(data, dict):
+            raw_list = data.get("models")
+        if not isinstance(raw_list, list):
+            return []
+
+        ids: list[str] = []
+        for item in raw_list:
+            if isinstance(item, str) and item.strip():
+                ids.append(item.strip())
+            elif isinstance(item, dict) and item.get("id"):
+                ids.append(str(item["id"]).strip())
+        return self._rank_models(ids)
+
+    async def _get_anthropic_candidates(
+        self,
+        client: httpx.AsyncClient,
+        headers: dict[str, str],
+    ) -> list[str]:
+        """Return candidate model IDs to try for Anthropic requests."""
+        configured = self.settings.anthropic_model.strip()
+        if self._resolved_anthropic_model:
+            return [self._resolved_anthropic_model]
+
+        if configured and configured.lower() != "auto":
+            discovered = await self._discover_anthropic_models(client, headers)
+            return [configured] + [m for m in discovered if m != configured][:3]
+
+        discovered = await self._discover_anthropic_models(client, headers)
+        if discovered:
+            return discovered[:4]
+        return ["claude-sonnet-4-20250514", "claude-3-5-sonnet-20241022"]
+
+    @staticmethod
+    def _is_model_unavailable_error(status_code: int, body: str) -> bool:
+        if status_code in {400, 404, 503}:
+            low = body.lower()
+            return "model_not_found" in low or "model" in low and ("not available" in low or "not found" in low)
+        return False
 
     async def _call_anthropic(
         self,
@@ -260,20 +345,34 @@ class LLMService:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> str:
         endpoint, headers = self._build_anthropic_endpoint_and_headers()
-        payload = self._build_anthropic_payload(system_prompt, user_prompt, history, stream=False)
 
         async with httpx.AsyncClient(timeout=30.0, transport=transport) as client:
-            response = await client.post(endpoint, headers=headers, json=payload)
-            if response.status_code >= 400:
-                raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
-            data = response.json()
+            candidates = await self._get_anthropic_candidates(client, headers)
+            last_err: Exception | None = None
 
-        parts = [
-            block.get("text", "")
-            for block in data.get("content", [])
-            if isinstance(block, dict) and block.get("type") == "text"
-        ]
-        return "\n".join(p for p in parts if p).strip()
+            for model_id in candidates:
+                payload = self._build_anthropic_payload(system_prompt, user_prompt, history, model=model_id, stream=False)
+                response = await client.post(endpoint, headers=headers, json=payload)
+                if response.status_code >= 400:
+                    err_text = response.text[:300]
+                    last_err = RuntimeError(f"HTTP {response.status_code}: {err_text}")
+                    if self._is_model_unavailable_error(response.status_code, err_text):
+                        self._resolved_anthropic_model = None
+                        continue
+                    raise last_err
+
+                self._resolved_anthropic_model = model_id
+                data = response.json()
+                parts = [
+                    block.get("text", "")
+                    for block in data.get("content", [])
+                    if isinstance(block, dict) and block.get("type") == "text"
+                ]
+                return "\n".join(p for p in parts if p).strip()
+
+            if last_err:
+                raise last_err
+            raise RuntimeError("No Anthropic models available")
 
     async def _stream_anthropic(
         self,
@@ -283,32 +382,45 @@ class LLMService:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> AsyncIterator[str]:
         endpoint, headers = self._build_anthropic_endpoint_and_headers()
-        payload = self._build_anthropic_payload(system_prompt, user_prompt, history, stream=True)
 
         async with httpx.AsyncClient(timeout=60.0, transport=transport) as client:
-            async with client.stream("POST", endpoint, headers=headers, json=payload) as response:
-                if response.status_code >= 400:
-                    body = (await response.aread()).decode("utf-8", errors="replace")
-                    raise RuntimeError(f"HTTP {response.status_code}: {body[:300]}")
+            candidates = await self._get_anthropic_candidates(client, headers)
+            last_err: Exception | None = None
 
-                async for line in response.aiter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    raw = line[5:].strip()
-                    if not raw or raw == "[DONE]":
-                        continue
-                    try:
-                        event = json.loads(raw)
-                    except json.JSONDecodeError:
-                        continue
-                    ev_type = event.get("type")
-                    if ev_type == "content_block_delta":
-                        delta = event.get("delta") or {}
-                        if delta.get("type") == "text_delta" and delta.get("text"):
-                            yield str(delta["text"])
-                    elif ev_type == "error":
-                        err = event.get("error") or {}
-                        raise RuntimeError(str(err.get("message") or err))
+            for model_id in candidates:
+                payload = self._build_anthropic_payload(system_prompt, user_prompt, history, model=model_id, stream=True)
+                async with client.stream("POST", endpoint, headers=headers, json=payload) as response:
+                    if response.status_code >= 400:
+                        body = (await response.aread()).decode("utf-8", errors="replace")[:300]
+                        last_err = RuntimeError(f"HTTP {response.status_code}: {body}")
+                        if self._is_model_unavailable_error(response.status_code, body):
+                            self._resolved_anthropic_model = None
+                            continue
+                        raise last_err
+
+                    self._resolved_anthropic_model = model_id
+                    async for line in response.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            continue
+                        try:
+                            event = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        ev_type = event.get("type")
+                        if ev_type == "content_block_delta":
+                            delta = event.get("delta") or {}
+                            if delta.get("type") == "text_delta" and delta.get("text"):
+                                yield str(delta["text"])
+                        elif ev_type == "error":
+                            err = event.get("error") or {}
+                            raise RuntimeError(str(err.get("message") or err))
+                    return
+
+            if last_err:
+                raise last_err
 
     def _call_gemini(self, system_prompt: str, user_prompt: str, history: list[ChatTurn]) -> str:
         return "".join(self._iter_gemini(system_prompt, user_prompt, history)).strip()
