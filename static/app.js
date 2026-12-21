@@ -8,6 +8,8 @@ const categoryList = document.getElementById("categoryList");
 const headlineList = document.getElementById("headlineList");
 const refreshBtn = document.getElementById("refreshBtn");
 const clearBtn = document.getElementById("clearBtn");
+const voiceToggleBtn = document.getElementById("voiceToggleBtn");
+const micBtn = document.getElementById("micBtn");
 const sidebar = document.getElementById("sidebar");
 const menuToggleBtn = document.getElementById("menuToggleBtn");
 const sidebarCloseBtn = document.getElementById("sidebarCloseBtn");
@@ -17,6 +19,9 @@ const breakingHeadlineBtn = document.getElementById("breakingHeadlineBtn");
 
 const history = [];
 let activeCategory = null;
+let autoVoiceEnabled = false;
+let activeRecognition = null;
+let activeSpeakButton = null;
 
 function escapeHtml(text) {
   return String(text || "")
@@ -77,6 +82,72 @@ function createArticleCard(article) {
   return card;
 }
 
+function cleanTextForSpeech(text) {
+  return String(text || "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/📰|🔴|🟢/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stopSpeech() {
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
+  if (activeSpeakButton) {
+    activeSpeakButton.classList.remove("speaking");
+    activeSpeakButton.textContent = "🔊 Listen";
+    activeSpeakButton = null;
+  }
+}
+
+function speakText(text, btn = null) {
+  if (!("speechSynthesis" in window)) return;
+  const wasSame = btn && activeSpeakButton === btn;
+  stopSpeech();
+  if (wasSame) return;
+
+  const cleaned = cleanTextForSpeech(text);
+  if (!cleaned) return;
+
+  const utter = new SpeechSynthesisUtterance(cleaned);
+  const hasHindi = /[\u0900-\u097F]/.test(cleaned);
+  utter.lang = hasHindi ? "hi-IN" : "en-IN";
+  utter.rate = 1.0;
+
+  const voices = window.speechSynthesis.getVoices();
+  const preferred = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(hasHindi ? "hi" : "en-in"))
+    || voices.find((v) => v.lang && v.lang.toLowerCase().startsWith(hasHindi ? "hi" : "en"));
+  if (preferred) utter.voice = preferred;
+
+  if (btn) {
+    activeSpeakButton = btn;
+    btn.classList.add("speaking");
+    btn.textContent = "⏹ Stop";
+  }
+
+  utter.onend = () => {
+    if (btn && activeSpeakButton === btn) {
+      btn.classList.remove("speaking");
+      btn.textContent = "🔊 Listen";
+      activeSpeakButton = null;
+    }
+  };
+  utter.onerror = utter.onend;
+
+  window.speechSynthesis.speak(utter);
+}
+
+function createSpeakButton(getTextFn) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "speak-btn";
+  btn.textContent = "🔊 Listen";
+  btn.addEventListener("click", () => speakText(getTextFn(), btn));
+  return btn;
+}
+
 function appendMessage(role, text, articles = [], meta = "") {
   const row = document.createElement("div");
   row.className = `msg-row ${role}`;
@@ -93,10 +164,17 @@ function appendMessage(role, text, articles = [], meta = "") {
     row.appendChild(grid);
   }
 
-  if (meta) {
+  if (meta || role === "assistant") {
     const metaEl = document.createElement("div");
     metaEl.className = "msg-meta";
-    metaEl.textContent = meta;
+    if (meta) {
+      const span = document.createElement("span");
+      span.textContent = meta;
+      metaEl.appendChild(span);
+    }
+    if (role === "assistant" && "speechSynthesis" in window) {
+      metaEl.appendChild(createSpeakButton(() => text));
+    }
     row.appendChild(metaEl);
   }
 
@@ -154,7 +232,16 @@ function createStreamingMessage() {
     } else if (streamEnded) {
       clearInterval(timer);
       bubble.classList.remove("streaming-cursor");
-      if (pendingMeta) metaEl.textContent = pendingMeta;
+      if (pendingMeta) {
+        const span = document.createElement("span");
+        span.textContent = pendingMeta;
+        metaEl.appendChild(span);
+      }
+      let speakBtn = null;
+      if ("speechSynthesis" in window && displayedText.trim()) {
+        speakBtn = createSpeakButton(() => displayedText);
+        metaEl.appendChild(speakBtn);
+      }
       if (pendingCards && pendingCards.length > 0) {
         const grid = document.createElement("div");
         grid.className = "cards-grid";
@@ -162,6 +249,9 @@ function createStreamingMessage() {
         cardsContainer.appendChild(grid);
       }
       chatMessages.scrollTop = chatMessages.scrollHeight;
+      if (autoVoiceEnabled && displayedText.trim()) {
+        speakText(displayedText, speakBtn);
+      }
       if (onDrainComplete) onDrainComplete();
     }
   }, 18);
@@ -422,10 +512,83 @@ function toggleMobileSidebar() {
   if (sidebarBackdrop) sidebarBackdrop.classList.toggle("open", isOpen);
 }
 
-clearBtn.addEventListener("click", resetWelcome);
+clearBtn.addEventListener("click", () => {
+  stopSpeech();
+  resetWelcome();
+});
 menuToggleBtn.addEventListener("click", toggleMobileSidebar);
 if (sidebarCloseBtn) sidebarCloseBtn.addEventListener("click", closeMobileSidebar);
 if (sidebarBackdrop) sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+
+if (voiceToggleBtn) {
+  if (!("speechSynthesis" in window)) {
+    voiceToggleBtn.style.display = "none";
+  } else {
+    voiceToggleBtn.addEventListener("click", () => {
+      autoVoiceEnabled = !autoVoiceEnabled;
+      voiceToggleBtn.classList.toggle("active", autoVoiceEnabled);
+      voiceToggleBtn.setAttribute("aria-pressed", String(autoVoiceEnabled));
+      voiceToggleBtn.textContent = autoVoiceEnabled ? "🔊 Voice On" : "🔇 Voice";
+      if (!autoVoiceEnabled) stopSpeech();
+    });
+  }
+}
+
+if (micBtn) {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    micBtn.style.display = "none";
+  } else {
+    micBtn.addEventListener("click", () => {
+      if (activeRecognition) {
+        activeRecognition.stop();
+        return;
+      }
+      stopSpeech();
+      const recognition = new SpeechRecognition();
+      const langChoice = languageSelect.value;
+      recognition.lang = langChoice === "en" ? "en-IN" : "hi-IN";
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+
+      let finalTranscript = "";
+      let heardSpeech = false;
+      activeRecognition = recognition;
+      micBtn.classList.add("listening");
+      const prevPlaceholder = chatInput.placeholder;
+      chatInput.placeholder = "Listening... बोलें (Speak now)";
+
+      recognition.onresult = (event) => {
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const piece = event.results[i][0].transcript;
+          if (piece && piece.trim()) heardSpeech = true;
+          if (event.results[i].isFinal) finalTranscript += piece;
+          else interim += piece;
+        }
+        chatInput.value = (finalTranscript || interim).trim();
+      };
+
+      recognition.onerror = (event) => {
+        if (event.error === "not-allowed") {
+          appendMessage("assistant", "Microphone permission was denied. Please allow mic access in browser settings to use voice input.");
+        }
+      };
+
+      recognition.onend = () => {
+        activeRecognition = null;
+        micBtn.classList.remove("listening");
+        chatInput.placeholder = prevPlaceholder;
+        const text = chatInput.value.trim();
+        if (heardSpeech && text) {
+          sendMessage(text);
+        }
+      };
+
+      recognition.start();
+    });
+  }
+}
 
 resetWelcome();
 loadStatusAndSidebar();

@@ -187,7 +187,7 @@
       font-family: inherit;
       outline: none;
     }
-    .form button {
+    .form button.send-btn {
       background: ${gold};
       color: ${accent};
       border: none;
@@ -196,6 +196,20 @@
       font-weight: 700;
       cursor: pointer;
       font-family: inherit;
+    }
+    .form button.mic-btn {
+      background: #e8f1fb;
+      color: ${accent};
+      border: 1px solid #c9dcf3;
+      border-radius: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .form button.mic-btn.listening {
+      background: ${red};
+      color: #fff;
+      border-color: ${red};
     }
   `;
   shadow.appendChild(style);
@@ -214,7 +228,8 @@
       <div class="chips" id="chips"></div>
       <form class="form" id="form">
         <input id="input" type="text" placeholder="Ask news in Hindi / English..." required />
-        <button type="submit">Send</button>
+        <button type="button" class="mic-btn" id="micBtn" title="Voice input">🎤</button>
+        <button type="submit" class="send-btn">Send</button>
       </form>
     </div>
     <button class="launcher" id="launcher">📰 ${widgetTitle}</button>
@@ -228,7 +243,47 @@
   const chipsEl = shadow.getElementById("chips");
   const form = shadow.getElementById("form");
   const input = shadow.getElementById("input");
+  const micBtn = shadow.getElementById("micBtn");
   const history = [];
+  let recognitionRef = null;
+
+  if (micBtn) {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      micBtn.style.display = "none";
+    } else {
+      micBtn.addEventListener("click", () => {
+        if (recognitionRef) {
+          recognitionRef.stop();
+          return;
+        }
+        const rec = new SpeechRec();
+        rec.lang = "hi-IN";
+        rec.interimResults = true;
+        let finalText = "";
+        let heardSpeech = false;
+        recognitionRef = rec;
+        micBtn.classList.add("listening");
+        rec.onresult = (ev) => {
+          let interim = "";
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const t = ev.results[i][0].transcript;
+            if (t && t.trim()) heardSpeech = true;
+            if (ev.results[i].isFinal) finalText += t;
+            else interim += t;
+          }
+          input.value = (finalText || interim).trim();
+        };
+        rec.onend = () => {
+          recognitionRef = null;
+          micBtn.classList.remove("listening");
+          const spoken = input.value.trim();
+          if (heardSpeech && spoken) send(spoken);
+        };
+        rec.start();
+      });
+    }
+  }
 
   function escapeHtml(str) {
     return String(str || "")
