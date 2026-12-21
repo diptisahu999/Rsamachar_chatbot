@@ -6,9 +6,6 @@ const languageSelect = document.getElementById("languageSelect");
 const suggestionBar = document.getElementById("suggestionBar");
 const categoryList = document.getElementById("categoryList");
 const headlineList = document.getElementById("headlineList");
-const feedDot = document.getElementById("feedDot");
-const feedStatusText = document.getElementById("feedStatusText");
-const engineStatusText = document.getElementById("engineStatusText");
 const refreshBtn = document.getElementById("refreshBtn");
 const clearBtn = document.getElementById("clearBtn");
 const sidebar = document.getElementById("sidebar");
@@ -18,16 +15,8 @@ const sidebarBackdrop = document.getElementById("sidebarBackdrop");
 const navCategoryStrip = document.getElementById("navCategoryStrip");
 const breakingHeadlineBtn = document.getElementById("breakingHeadlineBtn");
 
-const embedModal = document.getElementById("embedModal");
-const embedGuideBtn = document.getElementById("embedGuideBtn");
-const closeModalBtn = document.getElementById("closeModalBtn");
-const embedSnippet = document.getElementById("embedSnippet");
-const copySnippetBtn = document.getElementById("copySnippetBtn");
-const previewWidgetBtn = document.getElementById("previewWidgetBtn");
-
 const history = [];
 let activeCategory = null;
-let widgetLoaded = false;
 
 function escapeHtml(text) {
   return String(text || "")
@@ -293,23 +282,10 @@ async function sendMessage(text) {
 
 async function loadStatusAndSidebar() {
   try {
-    const [healthRes, catRes, artRes] = await Promise.all([
-      fetch("/health"),
+    const [catRes, artRes] = await Promise.all([
       fetch("/api/categories"),
       fetch("/api/articles?limit=12"),
     ]);
-
-    if (healthRes.ok) {
-      const health = await healthRes.json();
-      feedDot.className = `status-dot ${health.feed_source === "live_api" ? "" : "fallback"}`;
-      feedStatusText.textContent = `${health.article_count} articles (${health.feed_source})`;
-      const llmText = health.llm_active_provider
-        ? `AI: ${health.llm_active_provider.toUpperCase()} + Hybrid Search`
-        : "AI: Hybrid Multilingual Search";
-      engineStatusText.textContent = health.llm_last_error
-        ? `${llmText} (LLM err: ${health.llm_last_error})`
-        : llmText;
-    }
 
     if (catRes.ok) {
       const categories = await catRes.json();
@@ -393,7 +369,7 @@ async function loadStatusAndSidebar() {
       });
     }
   } catch (err) {
-    feedStatusText.textContent = "Feed status unavailable";
+    // Ignore transient sidebar refresh errors.
   }
 }
 
@@ -450,36 +426,6 @@ clearBtn.addEventListener("click", resetWelcome);
 menuToggleBtn.addEventListener("click", toggleMobileSidebar);
 if (sidebarCloseBtn) sidebarCloseBtn.addEventListener("click", closeMobileSidebar);
 if (sidebarBackdrop) sidebarBackdrop.addEventListener("click", closeMobileSidebar);
-
-embedGuideBtn.addEventListener("click", () => {
-  const origin = window.location.origin;
-  embedSnippet.textContent = `<script\n  src="${origin}/static/widget.js"\n  data-api="${origin}"\n  data-title="Rsamachar AI"\n  defer\n></script>`;
-  embedModal.classList.remove("hidden");
-});
-
-closeModalBtn.addEventListener("click", () => embedModal.classList.add("hidden"));
-embedModal.addEventListener("click", (e) => {
-  if (e.target === embedModal) embedModal.classList.add("hidden");
-});
-
-copySnippetBtn.addEventListener("click", async () => {
-  await navigator.clipboard.writeText(embedSnippet.textContent);
-  copySnippetBtn.textContent = "Copied!";
-  setTimeout(() => (copySnippetBtn.textContent = "Copy Code"), 1500);
-});
-
-previewWidgetBtn.addEventListener("click", () => {
-  embedModal.classList.add("hidden");
-  if (!widgetLoaded) {
-    const s = document.createElement("script");
-    s.src = "/static/widget.js";
-    s.dataset.api = window.location.origin;
-    s.dataset.title = "Rsamachar AI";
-    s.dataset.open = "true";
-    document.body.appendChild(s);
-    widgetLoaded = true;
-  }
-});
 
 resetWelcome();
 loadStatusAndSidebar();
