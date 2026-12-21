@@ -47,7 +47,7 @@
       width: 380px;
       max-width: calc(100vw - 24px);
       height: 540px;
-      max-height: calc(100vh - 104px);
+      max-height: calc(100dvh - 104px);
       background: #ffffff;
       border: 1px solid #e5e7eb;
       border-radius: 16px;
@@ -56,6 +56,25 @@
       flex-direction: column;
       overflow: hidden;
       z-index: 2147483000;
+    }
+    @media (max-width: 480px) {
+      .launcher {
+        right: 12px;
+        bottom: 12px;
+        padding: 10px 14px;
+        font-size: 13px;
+      }
+      .panel {
+        left: 10px;
+        right: 10px;
+        bottom: 66px;
+        width: auto;
+        max-width: none;
+        height: min(76dvh, 520px);
+      }
+      .form input {
+        font-size: 16px;
+      }
     }
     .panel.open {
       display: flex;

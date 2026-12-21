@@ -2,26 +2,30 @@
 <html lang="hi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>राष्ट्रीय समाचार (Rsamachar AI) — समाचार सहायक</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
-      <a class="brand" href="https://rsamachar.com" target="_blank" rel="noopener noreferrer">
-        <div class="brand-emblem" aria-hidden="true">
-          <span class="emblem-ring"></span>
-          <span class="emblem-core">R</span>
-        </div>
-        <div class="brand-text">
-          <div class="brand-title">राष्ट्रीय समाचार</div>
-          <div class="brand-tagline">देश की आवाज • आपके साथ</div>
-        </div>
-      </a>
+      <div class="sidebar-top-row">
+        <a class="brand" href="https://rsamachar.com" target="_blank" rel="noopener noreferrer">
+          <div class="brand-emblem" aria-hidden="true">
+            <span class="emblem-ring"></span>
+            <span class="emblem-core">R</span>
+          </div>
+          <div class="brand-text">
+            <div class="brand-title">राष्ट्रीय समाचार</div>
+            <div class="brand-tagline">देश की आवाज • आपके साथ</div>
+          </div>
+        </a>
+        <button class="icon-btn mobile-only" id="sidebarCloseBtn" aria-label="Close Menu">✕</button>
+      </div>
 
       <div class="status-card" id="statusCard">
         <div class="status-row">
@@ -136,6 +140,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

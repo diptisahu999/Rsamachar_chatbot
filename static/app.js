@@ -13,6 +13,8 @@ const refreshBtn = document.getElementById("refreshBtn");
 const clearBtn = document.getElementById("clearBtn");
 const sidebar = document.getElementById("sidebar");
 const menuToggleBtn = document.getElementById("menuToggleBtn");
+const sidebarCloseBtn = document.getElementById("sidebarCloseBtn");
+const sidebarBackdrop = document.getElementById("sidebarBackdrop");
 const navCategoryStrip = document.getElementById("navCategoryStrip");
 const breakingHeadlineBtn = document.getElementById("breakingHeadlineBtn");
 
@@ -200,7 +202,7 @@ async function sendMessage(text) {
   const trimmed = (text || "").trim();
   if (!trimmed) return;
 
-  sidebar.classList.remove("open");
+  closeMobileSidebar();
   appendMessage("user", trimmed);
   chatInput.value = "";
   sendBtn.disabled = true;
@@ -434,8 +436,20 @@ refreshBtn.addEventListener("click", async () => {
   }
 });
 
+function closeMobileSidebar() {
+  sidebar.classList.remove("open");
+  if (sidebarBackdrop) sidebarBackdrop.classList.remove("open");
+}
+
+function toggleMobileSidebar() {
+  const isOpen = sidebar.classList.toggle("open");
+  if (sidebarBackdrop) sidebarBackdrop.classList.toggle("open", isOpen);
+}
+
 clearBtn.addEventListener("click", resetWelcome);
-menuToggleBtn.addEventListener("click", () => sidebar.classList.toggle("open"));
+menuToggleBtn.addEventListener("click", toggleMobileSidebar);
+if (sidebarCloseBtn) sidebarCloseBtn.addEventListener("click", closeMobileSidebar);
+if (sidebarBackdrop) sidebarBackdrop.addEventListener("click", closeMobileSidebar);
 
 embedGuideBtn.addEventListener("click", () => {
   const origin = window.location.origin;
