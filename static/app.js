@@ -13,6 +13,8 @@ const refreshBtn = document.getElementById("refreshBtn");
 const clearBtn = document.getElementById("clearBtn");
 const sidebar = document.getElementById("sidebar");
 const menuToggleBtn = document.getElementById("menuToggleBtn");
+const navCategoryStrip = document.getElementById("navCategoryStrip");
+const breakingHeadlineBtn = document.getElementById("breakingHeadlineBtn");
 
 const embedModal = document.getElementById("embedModal");
 const embedGuideBtn = document.getElementById("embedGuideBtn");
@@ -310,6 +312,8 @@ async function loadStatusAndSidebar() {
     if (catRes.ok) {
       const categories = await catRes.json();
       categoryList.innerHTML = "";
+      if (navCategoryStrip) navCategoryStrip.innerHTML = "";
+
       const allBtn = document.createElement("button");
       allBtn.className = `chip ${activeCategory === null ? "active" : ""}`;
       allBtn.textContent = "सभी / All";
@@ -318,6 +322,24 @@ async function loadStatusAndSidebar() {
         loadStatusAndSidebar();
       });
       categoryList.appendChild(allBtn);
+
+      if (navCategoryStrip) {
+        const homeNav = document.createElement("button");
+        homeNav.className = `rs-nav-btn ${activeCategory === null ? "active" : ""}`;
+        homeNav.textContent = "होम";
+        homeNav.addEventListener("click", () => {
+          activeCategory = null;
+          loadStatusAndSidebar();
+          sendMessage("ताज़ा खबरें दिखाओ");
+        });
+        navCategoryStrip.appendChild(homeNav);
+
+        const latestNav = document.createElement("button");
+        latestNav.className = "rs-nav-btn";
+        latestNav.textContent = "ताजा खबर";
+        latestNav.addEventListener("click", () => sendMessage("ताज़ा खबरें दिखाओ"));
+        navCategoryStrip.appendChild(latestNav);
+      }
 
       categories.forEach((cat) => {
         const btn = document.createElement("button");
@@ -329,12 +351,29 @@ async function loadStatusAndSidebar() {
           sendMessage(`${cat.name} की खबरें दिखाओ`);
         });
         categoryList.appendChild(btn);
+
+        if (navCategoryStrip) {
+          const navBtn = document.createElement("button");
+          navBtn.className = `rs-nav-btn ${activeCategory === cat.slug ? "active" : ""}`;
+          navBtn.textContent = cat.name;
+          navBtn.addEventListener("click", () => {
+            activeCategory = cat.slug;
+            loadStatusAndSidebar();
+            sendMessage(`${cat.name} की खबरें दिखाओ`);
+          });
+          navCategoryStrip.appendChild(navBtn);
+        }
       });
     }
 
     if (artRes.ok) {
       const articles = await artRes.json();
       headlineList.innerHTML = "";
+      const breakingArt = articles.find((a) => a.is_breaking) || articles[0];
+      if (breakingHeadlineBtn && breakingArt) {
+        breakingHeadlineBtn.textContent = breakingArt.title;
+        breakingHeadlineBtn.onclick = () => sendMessage(breakingArt.title);
+      }
       articles.forEach((art) => {
         const btn = document.createElement("button");
         btn.className = "headline-item";

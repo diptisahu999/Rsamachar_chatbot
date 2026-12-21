@@ -4,8 +4,10 @@
 
   const currentScript = document.currentScript || document.querySelector('script[src*="widget.js"]');
   const apiBase = (currentScript?.dataset?.api || window.location.origin).replace(/\/+$/, "");
-  const widgetTitle = currentScript?.dataset?.title || "Rsamachar AI";
-  const accent = currentScript?.dataset?.accent || "#c81e1e";
+  const widgetTitle = currentScript?.dataset?.title || "राष्ट्रीय समाचार AI";
+  const accent = currentScript?.dataset?.accent || "#0b3366";
+  const gold = "#f4b400";
+  const red = "#c40000";
   const startOpen = currentScript?.dataset?.open === "true";
 
   const host = document.createElement("div");
@@ -129,8 +131,8 @@
       margin-bottom: 4px;
     }
     .card a {
-      color: ${accent};
-      font-weight: 600;
+      color: ${red};
+      font-weight: 700;
       text-decoration: none;
     }
     .chips {
@@ -167,12 +169,12 @@
       outline: none;
     }
     .form button {
-      background: ${accent};
-      color: #fff;
+      background: ${gold};
+      color: ${accent};
       border: none;
       border-radius: 8px;
       padding: 8px 12px;
-      font-weight: 600;
+      font-weight: 700;
       cursor: pointer;
       font-family: inherit;
     }

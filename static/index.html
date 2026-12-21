@@ -3,29 +3,32 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Rsamachar AI — समाचार सहायक</title>
+  <title>राष्ट्रीय समाचार (Rsamachar AI) — समाचार सहायक</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
-      <div class="brand">
-        <div class="brand-logo">R</div>
-        <div>
-          <div class="brand-title">Rsamachar AI</div>
-          <div class="brand-subtitle">समाचार सहायक • News Chatbot</div>
+      <a class="brand" href="https://rsamachar.com" target="_blank" rel="noopener noreferrer">
+        <div class="brand-emblem" aria-hidden="true">
+          <span class="emblem-ring"></span>
+          <span class="emblem-core">R</span>
         </div>
-      </div>
+        <div class="brand-text">
+          <div class="brand-title">राष्ट्रीय समाचार</div>
+          <div class="brand-tagline">देश की आवाज • आपके साथ</div>
+        </div>
+      </a>
 
       <div class="status-card" id="statusCard">
         <div class="status-row">
           <span class="status-dot" id="feedDot"></span>
           <span id="feedStatusText">Loading feed...</span>
         </div>
-        <div class="status-meta" id="engineStatusText">Mode: Hybrid Search</div>
+        <div class="status-meta" id="engineStatusText">Mode: Rsamachar AI</div>
       </div>
 
       <div class="sidebar-section">
@@ -33,7 +36,7 @@
         <div class="quick-filter-row">
           <button class="chip chip-breaking" data-prompt="ब्रेकिंग न्यूज़ क्या है?">🔴 Breaking</button>
           <button class="chip chip-live" data-prompt="लाइव अपडेट क्या है?">🟢 Live</button>
-          <button class="chip" data-prompt="ताज़ा खबरें दिखाओ">📰 Latest</button>
+          <button class="chip" data-prompt="ताज़ा खबरें दिखाओ">📰 ताजा खबर</button>
         </div>
       </div>
 
@@ -43,12 +46,12 @@
       </div>
 
       <div class="sidebar-section sidebar-headlines">
-        <div class="section-label">फ़ीड की खबरें • Top Stories</div>
+        <div class="section-label">प्रमुख खबरें • Top Stories</div>
         <div class="headline-list" id="headlineList"></div>
       </div>
 
       <div class="sidebar-footer">
-        <button class="btn-secondary full-width" id="embedGuideBtn">
+        <button class="btn-navy full-width" id="embedGuideBtn">
           &lt;/&gt; Embed Chat Widget
         </button>
       </div>
@@ -59,13 +62,13 @@
         <div class="header-left">
           <button class="icon-btn mobile-only" id="menuToggleBtn" aria-label="Toggle Menu">☰</button>
           <div>
-            <h1>Rsamachar समाचार सहायक</h1>
-            <p>Ask in हिंदी, English, or Hinglish</p>
+            <h1>राष्ट्रीय समाचार • AI समाचार सहायक</h1>
+            <p>Ask in हिंदी, English, or Hinglish • rsamachar.com</p>
           </div>
         </div>
 
         <div class="header-controls">
-          <label class="select-wrap" title="Reply language">
+          <label class="pill-select" title="Reply language">
             <span>Lang:</span>
             <select id="languageSelect">
               <option value="auto" selected>Auto</option>
@@ -74,14 +77,27 @@
               <option value="en">English</option>
             </select>
           </label>
-          <button class="btn-ghost" id="refreshBtn" title="Refresh articles from Rsamachar API">
+          <button class="btn-ice" id="refreshBtn" title="Refresh articles from Rsamachar API">
             ↻ Refresh
           </button>
-          <button class="btn-ghost" id="clearBtn" title="Clear chat">
+          <button class="btn-ice" id="clearBtn" title="Clear chat">
             Clear
           </button>
+          <a class="btn-navy-link" href="https://rsamachar.com" target="_blank" rel="noopener noreferrer">
+            rsamachar.com ↗
+          </a>
         </div>
       </header>
+
+      <!-- Rsamachar-style Navy Nav Strip + Breaking News Bar -->
+      <nav class="rs-nav-strip" id="navCategoryStrip" aria-label="News Categories"></nav>
+
+      <div class="breaking-ticker" id="breakingTicker">
+        <span class="breaking-label">Breaking News</span>
+        <button type="button" class="breaking-headline" id="breakingHeadlineBtn">
+          ताज़ा और ब्रेकिंग खबरें देखने के लिए क्लिक करें
+        </button>
+      </div>
 
       <section class="chat-messages" id="chatMessages" aria-live="polite"></section>
 
@@ -92,11 +108,11 @@
           <input
             type="text"
             id="chatInput"
-            placeholder="खबर पूछें... e.g. 'Bihar mein nayi train kaun si aayi?' or 'Stock market update'"
+            placeholder="खबर पूछें... e.g. 'Bihar mein nayi train kaun si aayi?' or 'Cricket news'"
             autocomplete="off"
             required
           />
-          <button type="submit" class="btn-primary" id="sendBtn">Send ↵</button>
+          <button type="submit" class="btn-gold" id="sendBtn">Send / खोजें</button>
         </form>
       </footer>
     </main>
@@ -110,16 +126,16 @@
         <button class="icon-btn" id="closeModalBtn" aria-label="Close">✕</button>
       </div>
       <p class="modal-desc">
-        Paste this snippet before <code>&lt;/body&gt;</code> on <strong>rsamachar.com</strong> to add a floating AI news assistant:
+        Paste this snippet before <code>&lt;/body&gt;</code> on <strong>rsamachar.com</strong> to add a matching floating AI news assistant:
       </p>
       <pre class="code-block" id="embedSnippet"></pre>
       <div class="modal-actions">
-        <button class="btn-secondary" id="previewWidgetBtn">Launch Live Widget Preview</button>
-        <button class="btn-primary" id="copySnippetBtn">Copy Code</button>
+        <button class="btn-ice" id="previewWidgetBtn">Launch Live Widget Preview</button>
+        <button class="btn-navy" id="copySnippetBtn">Copy Code</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>
