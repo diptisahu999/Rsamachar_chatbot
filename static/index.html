@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rsamachar AI — समाचार सहायक</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Devanagari:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo">R</div>
+        <div>
+          <div class="brand-title">Rsamachar AI</div>
+          <div class="brand-subtitle">समाचार सहायक • News Chatbot</div>
+        </div>
+      </div>
+
+      <div class="status-card" id="statusCard">
+        <div class="status-row">
+          <span class="status-dot" id="feedDot"></span>
+          <span id="feedStatusText">Loading feed...</span>
+        </div>
+        <div class="status-meta" id="engineStatusText">Mode: Hybrid Search</div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">त्वरित फ़िल्टर • Quick Filters</div>
+        <div class="quick-filter-row">
+          <button class="chip chip-breaking" data-prompt="ब्रेकिंग न्यूज़ क्या है?">🔴 Breaking</button>
+          <button class="chip chip-live" data-prompt="लाइव अपडेट क्या है?">🟢 Live</button>
+          <button class="chip" data-prompt="ताज़ा खबरें दिखाओ">📰 Latest</button>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">श्रेणियाँ • Categories</div>
+        <div class="category-list" id="categoryList"></div>
+      </div>
+
+      <div class="sidebar-section sidebar-headlines">
+        <div class="section-label">फ़ीड की खबरें • Top Stories</div>
+        <div class="headline-list" id="headlineList"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="btn-secondary full-width" id="embedGuideBtn">
+          &lt;/&gt; Embed Chat Widget
+        </button>
+      </div>
+    </aside>
+
+    <main class="chat-main">
+      <header class="chat-header">
+        <div class="header-left">
+          <button class="icon-btn mobile-only" id="menuToggleBtn" aria-label="Toggle Menu">☰</button>
+          <div>
+            <h1>Rsamachar समाचार सहायक</h1>
+            <p>Ask in हिंदी, English, or Hinglish</p>
+          </div>
+        </div>
+
+        <div class="header-controls">
+          <label class="select-wrap" title="Reply language">
+            <span>Lang:</span>
+            <select id="languageSelect">
+              <option value="auto" selected>Auto</option>
+              <option value="hi">हिंदी</option>
+              <option value="hinglish">Hinglish</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+          <button class="btn-ghost" id="refreshBtn" title="Refresh articles from Rsamachar API">
+            ↻ Refresh
+          </button>
+          <button class="btn-ghost" id="clearBtn" title="Clear chat">
+            Clear
+          </button>
+        </div>
+      </header>
+
+      <section class="chat-messages" id="chatMessages" aria-live="polite"></section>
+
+      <div class="suggestion-bar" id="suggestionBar"></div>
+
+      <footer class="chat-composer">
+        <form id="chatForm" class="composer-form">
+          <input
+            type="text"
+            id="chatInput"
+            placeholder="खबर पूछें... e.g. 'Bihar mein nayi train kaun si aayi?' or 'Stock market update'"
+            autocomplete="off"
+            required
+          />
+          <button type="submit" class="btn-primary" id="sendBtn">Send ↵</button>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Embed Widget Modal -->
+  <div class="modal-backdrop hidden" id="embedModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Embed Rsamachar Widget on Your Site</h2>
+        <button class="icon-btn" id="closeModalBtn" aria-label="Close">✕</button>
+      </div>
+      <p class="modal-desc">
+        Paste this snippet before <code>&lt;/body&gt;</code> on <strong>rsamachar.com</strong> to add a floating AI news assistant:
+      </p>
+      <pre class="code-block" id="embedSnippet"></pre>
+      <div class="modal-actions">
+        <button class="btn-secondary" id="previewWidgetBtn">Launch Live Widget Preview</button>
+        <button class="btn-primary" id="copySnippetBtn">Copy Code</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

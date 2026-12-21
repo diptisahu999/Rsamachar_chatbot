@@ -1,0 +1,280 @@
+(function () {
+  if (window.__rsamacharWidgetLoaded) return;
+  window.__rsamacharWidgetLoaded = true;
+
+  const currentScript = document.currentScript || document.querySelector('script[src*="widget.js"]');
+  const apiBase = (currentScript?.dataset?.api || window.location.origin).replace(/\/+$/, "");
+  const widgetTitle = currentScript?.dataset?.title || "Rsamachar AI";
+  const accent = currentScript?.dataset?.accent || "#c81e1e";
+  const startOpen = currentScript?.dataset?.open === "true";
+
+  const host = document.createElement("div");
+  host.id = "rsamachar-chat-widget-root";
+  document.body.appendChild(host);
+
+  const shadow = host.attachShadow({ mode: "open" });
+  const style = document.createElement("style");
+  style.textContent = `
+    :host {
+      all: initial;
+      font-family: "Inter", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+    }
+    .launcher {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 2147483000;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: ${accent};
+      color: #fff;
+      border: none;
+      border-radius: 999px;
+      padding: 12px 18px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+      font-family: inherit;
+    }
+    .panel {
+      position: fixed;
+      right: 20px;
+      bottom: 78px;
+      width: 380px;
+      max-width: calc(100vw - 24px);
+      height: 540px;
+      max-height: calc(100vh - 104px);
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 16px;
+      box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22);
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+      z-index: 2147483000;
+    }
+    .panel.open {
+      display: flex;
+    }
+    .header {
+      background: ${accent};
+      color: #fff;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .header-title {
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .header-sub {
+      font-size: 11px;
+      opacity: 0.9;
+    }
+    .close-btn {
+      background: rgba(255,255,255,0.18);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      width: 28px;
+      height: 28px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      background: #f8f7f4;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      max-width: 90%;
+      padding: 9px 12px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: ${accent};
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .msg.bot {
+      align-self: flex-start;
+      background: #fff;
+      color: #111827;
+      border: 1px solid #e5e7eb;
+      border-bottom-left-radius: 4px;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      padding: 9px;
+      margin-top: 6px;
+      font-size: 12px;
+    }
+    .card-title {
+      font-weight: 700;
+      color: #111827;
+      margin-bottom: 4px;
+    }
+    .card a {
+      color: ${accent};
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 8px 12px;
+      background: #fff;
+      border-top: 1px solid #f1f5f9;
+    }
+    .chip {
+      border: 1px solid #e5e7eb;
+      background: #f8fafc;
+      border-radius: 999px;
+      padding: 4px 9px;
+      font-size: 11.5px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .form {
+      display: flex;
+      gap: 6px;
+      padding: 10px;
+      background: #fff;
+      border-top: 1px solid #e5e7eb;
+    }
+    .form input {
+      flex: 1;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+    }
+    .form button {
+      background: ${accent};
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+  `;
+  shadow.appendChild(style);
+
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = `
+    <div class="panel ${startOpen ? "open" : ""}" id="panel">
+      <div class="header">
+        <div>
+          <div class="header-title">${widgetTitle}</div>
+          <div class="header-sub">हिंदी • English • Hinglish News Bot</div>
+        </div>
+        <button class="close-btn" id="closeBtn" aria-label="Close">✕</button>
+      </div>
+      <div class="messages" id="messages"></div>
+      <div class="chips" id="chips"></div>
+      <form class="form" id="form">
+        <input id="input" type="text" placeholder="Ask news in Hindi / English..." required />
+        <button type="submit">Send</button>
+      </form>
+    </div>
+    <button class="launcher" id="launcher">📰 ${widgetTitle}</button>
+  `;
+  shadow.appendChild(wrapper);
+
+  const panel = shadow.getElementById("panel");
+  const launcher = shadow.getElementById("launcher");
+  const closeBtn = shadow.getElementById("closeBtn");
+  const messagesEl = shadow.getElementById("messages");
+  const chipsEl = shadow.getElementById("chips");
+  const form = shadow.getElementById("form");
+  const input = shadow.getElementById("input");
+  const history = [];
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;");
+  }
+
+  function addMessage(role, text, articles = []) {
+    const div = document.createElement("div");
+    div.className = `msg ${role}`;
+    div.textContent = text;
+    if (role === "bot" && articles.length > 0) {
+      articles.slice(0, 2).forEach((art) => {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML = `
+          <div class="card-title">${escapeHtml(art.title)}</div>
+          <a href="${escapeHtml(art.full_url)}" target="_blank" rel="noopener noreferrer">Read full story ↗</a>
+        `;
+        div.appendChild(card);
+      });
+    }
+    messagesEl.appendChild(div);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function setChips(items) {
+    chipsEl.innerHTML = "";
+    (items || []).slice(0, 3).forEach((label) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip";
+      b.textContent = label;
+      b.addEventListener("click", () => send(label));
+      chipsEl.appendChild(b);
+    });
+  }
+
+  async function send(text) {
+    const msg = (text || "").trim();
+    if (!msg) return;
+    addMessage("user", msg);
+    input.value = "";
+
+    try {
+      const res = await fetch(`${apiBase}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: msg, history: history.slice(-6), language: "auto", use_llm: true }),
+      });
+      const data = await res.json();
+      history.push({ role: "user", content: msg }, { role: "assistant", content: data.reply });
+      addMessage("bot", data.reply, data.articles || []);
+      setChips(data.suggestions || []);
+    } catch (err) {
+      addMessage("bot", "Unable to reach Rsamachar chatbot server.");
+    }
+  }
+
+  launcher.addEventListener("click", () => panel.classList.toggle("open"));
+  closeBtn.addEventListener("click", () => panel.classList.remove("open"));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    send(input.value);
+  });
+
+  addMessage("bot", "नमस्ते! Rsamachar से जुड़ी कोई भी खबर हिंदी, English या Hinglish में पूछें।");
+  setChips(["ब्रेकिंग न्यूज़", "Bihar train news", "Bigg Boss 20 winner"]);
+})();
