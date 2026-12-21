@@ -1,9 +1,13 @@
-"""Optional OpenAI / Gemini RAG synthesis grounded in retrieved Rsamachar articles."""
+"""Optional Anthropic / OpenAI / Gemini RAG & general fallback synthesis (batch + streaming)."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+from collections.abc import AsyncIterator
+
+import httpx
 
 from app.config import Settings, get_settings
 from app.models import Article, ChatTurn
@@ -13,27 +17,59 @@ logger = logging.getLogger(__name__)
 
 
 class LLMService:
-    """Generates natural grounded answers via OpenAI or Google Gemini when configured."""
+    """Generates grounded news answers (or general fallback answers) via Anthropic, OpenAI, or Gemini."""
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
+        self.last_error: str | None = None
 
     def active_provider(self) -> str | None:
         """Return the active configured LLM provider name or None."""
         pref = self.settings.llm_provider
         if pref == "none":
             return None
+        if pref == "anthropic":
+            return "anthropic" if self.settings.effective_anthropic_token else None
         if pref == "gemini":
             return "gemini" if self.settings.gemini_api_key.strip() else None
         if pref == "openai":
             return "openai" if self.settings.openai_api_key.strip() else None
 
-        # auto: prefer Gemini if key exists, else OpenAI
+        # auto: prefer Anthropic if token exists, else Gemini, else OpenAI
+        if self.settings.effective_anthropic_token:
+            return "anthropic"
         if self.settings.gemini_api_key.strip():
             return "gemini"
         if self.settings.openai_api_key.strip():
             return "openai"
         return None
+
+    def _build_prompts(
+        self,
+        query: str,
+        articles: list[Article],
+        language: LanguageCode,
+    ) -> tuple[str, str]:
+        if articles:
+            system_prompt = self._build_system_prompt(language, has_articles=True)
+            context_block = self._format_articles_context(articles)
+            user_prompt = (
+                f"User Question: {query}\n\n"
+                f"Rsamachar Articles Context:\n{context_block}\n\n"
+                "Answer accurately using ONLY the context above. Include key facts, numbers, and names. "
+                "Do not invent facts not present in the articles."
+            )
+            return system_prompt, user_prompt
+
+        system_prompt = self._build_system_prompt(language, has_articles=False)
+        user_prompt = (
+            f"User Question: {query}\n\n"
+            "Note: No matching article was found in the current Rsamachar news feed for this query. "
+            "Give a helpful, concise answer to the user. If they are asking for real-time live figures "
+            "(like today's live gold rate, live stock price, or live match score) that require real-time market data, "
+            "clearly note that the Rsamachar feed didn't have a matching article and don't fabricate today's exact live numbers."
+        )
+        return system_prompt, user_prompt
 
     async def generate_answer(
         self,
@@ -44,43 +80,123 @@ class LLMService:
     ) -> tuple[str, str] | None:
         """Return (reply_text, provider_name) or None if unavailable/failed."""
         provider = self.active_provider()
-        if not provider or not articles:
+        if not provider:
             return None
 
-        system_prompt = self._build_system_prompt(language)
-        context_block = self._format_articles_context(articles)
-        user_prompt = (
-            f"User Question: {query}\n\n"
-            f"Rsamachar Articles Context:\n{context_block}\n\n"
-            "Answer accurately using ONLY the context above. Include key facts, numbers, and names. "
-            "Do not invent facts not present in the articles."
-        )
+        system_prompt, user_prompt = self._build_prompts(query, articles, language)
 
         try:
-            if provider == "gemini":
+            if provider == "anthropic":
+                text = await self._call_anthropic(system_prompt, user_prompt, history or [])
+            elif provider == "gemini":
                 text = await asyncio.to_thread(self._call_gemini, system_prompt, user_prompt, history or [])
-                return (text, "gemini") if text else None
-            if provider == "openai":
+            elif provider == "openai":
                 text = await asyncio.to_thread(self._call_openai, system_prompt, user_prompt, history or [])
-                return (text, "openai") if text else None
+            else:
+                return None
+
+            if text:
+                self.last_error = None
+                return (text, provider)
+            return None
         except Exception as exc:
+            self.last_error = f"{provider}: {exc}"
             logger.warning("LLM provider '%s' failed, falling back to hybrid search: %s", provider, exc)
             return None
 
-        return None
+    async def stream_answer(
+        self,
+        query: str,
+        articles: list[Article],
+        language: LanguageCode,
+        history: list[ChatTurn] | None = None,
+    ) -> AsyncIterator[str]:
+        """Yield response text chunks from the active LLM provider.
+
+        Raises RuntimeError if no provider is active or streaming fails before yielding.
+        """
+        provider = self.active_provider()
+        if not provider:
+            raise RuntimeError("No active LLM provider")
+
+        system_prompt, user_prompt = self._build_prompts(query, articles, language)
+        hist = history or []
+
+        try:
+            if provider == "anthropic":
+                async for chunk in self._stream_anthropic(system_prompt, user_prompt, hist):
+                    yield chunk
+                self.last_error = None
+                return
+
+            if provider == "openai":
+                async for chunk in self._stream_sync_iter(
+                    lambda: self._iter_openai(system_prompt, user_prompt, hist)
+                ):
+                    yield chunk
+                self.last_error = None
+                return
+
+            if provider == "gemini":
+                async for chunk in self._stream_sync_iter(
+                    lambda: self._iter_gemini(system_prompt, user_prompt, hist)
+                ):
+                    yield chunk
+                self.last_error = None
+                return
+        except Exception as exc:
+            self.last_error = f"{provider}: {exc}"
+            logger.warning("LLM stream '%s' failed: %s", provider, exc)
+            raise
 
     @staticmethod
-    def _build_system_prompt(language: LanguageCode) -> str:
+    async def _stream_sync_iter(factory) -> AsyncIterator[str]:
+        """Bridge a synchronous token iterator into an async generator via asyncio.Queue."""
+        queue: asyncio.Queue[str | Exception | None] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def worker() -> None:
+            try:
+                for chunk in factory():
+                    if chunk:
+                        loop.call_soon_threadsafe(queue.put_nowait, chunk)
+            except Exception as exc:
+                loop.call_soon_threadsafe(queue.put_nowait, exc)
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        fut = asyncio.to_thread(worker)
+        task = asyncio.create_task(fut)
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            await task
+
+    @staticmethod
+    def _build_system_prompt(language: LanguageCode, has_articles: bool = True) -> str:
         lang_instruction = {
             "hi": "Reply in clear, natural Hindi (Devanagari script).",
-            "en": "Reply in clear, concise English (translating facts accurately from the Hindi news articles).",
+            "en": "Reply in clear, concise English.",
             "hinglish": "Reply in natural, friendly Hinglish (Hindi written in Roman/Latin script).",
         }[language]
+        if has_articles:
+            return (
+                "You are the Rsamachar (आरसमाचार) AI News Assistant. "
+                "You answer user questions strictly based on the provided Rsamachar news articles. "
+                f"{lang_instruction} "
+                "Keep answers concise, well-structured, and factual."
+            )
         return (
-            "You are the Rsamachar (आरसमाचार) AI News Assistant. "
-            "You answer user questions strictly based on the provided Rsamachar news articles. "
+            "You are the Rsamachar (आरसमाचार) AI Assistant. "
+            "No matching article was found in the Rsamachar news feed for the user's question, so provide a helpful general response. "
             f"{lang_instruction} "
-            "Keep answers concise, well-structured, and factual. If the context does not contain the answer, say so honestly."
+            "Be concise, helpful, and honest if live real-time data is unavailable."
         )
 
     @staticmethod
@@ -102,7 +218,102 @@ class LLMService:
             )
         return "\n\n---\n\n".join(chunks)
 
+    def _build_anthropic_endpoint_and_headers(self) -> tuple[str, dict[str, str]]:
+        base_url = self.settings.anthropic_base_url.strip().rstrip("/") or "https://api.anthropic.com"
+        endpoint = base_url if base_url.endswith("/v1/messages") else f"{base_url}/v1/messages"
+        headers = {
+            "Content-Type": "application/json",
+            "anthropic-version": "2023-06-01",
+            "User-Agent": "RsamacharChatbot/1.0",
+        }
+        if self.settings.anthropic_auth_token.strip():
+            headers["Authorization"] = f"Bearer {self.settings.anthropic_auth_token.strip()}"
+        elif self.settings.anthropic_api_key.strip():
+            headers["x-api-key"] = self.settings.anthropic_api_key.strip()
+        return endpoint, headers
+
+    def _build_anthropic_payload(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        history: list[ChatTurn],
+        stream: bool = False,
+    ) -> dict:
+        messages: list[dict[str, str]] = []
+        for turn in history[-6:]:
+            messages.append({"role": turn.role, "content": turn.content})
+        messages.append({"role": "user", "content": user_prompt})
+        return {
+            "model": self.settings.anthropic_model,
+            "max_tokens": 700,
+            "temperature": 0.2,
+            "system": system_prompt,
+            "messages": messages,
+            "stream": stream,
+        }
+
+    async def _call_anthropic(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        history: list[ChatTurn],
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> str:
+        endpoint, headers = self._build_anthropic_endpoint_and_headers()
+        payload = self._build_anthropic_payload(system_prompt, user_prompt, history, stream=False)
+
+        async with httpx.AsyncClient(timeout=30.0, transport=transport) as client:
+            response = await client.post(endpoint, headers=headers, json=payload)
+            if response.status_code >= 400:
+                raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
+            data = response.json()
+
+        parts = [
+            block.get("text", "")
+            for block in data.get("content", [])
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        return "\n".join(p for p in parts if p).strip()
+
+    async def _stream_anthropic(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        history: list[ChatTurn],
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> AsyncIterator[str]:
+        endpoint, headers = self._build_anthropic_endpoint_and_headers()
+        payload = self._build_anthropic_payload(system_prompt, user_prompt, history, stream=True)
+
+        async with httpx.AsyncClient(timeout=60.0, transport=transport) as client:
+            async with client.stream("POST", endpoint, headers=headers, json=payload) as response:
+                if response.status_code >= 400:
+                    body = (await response.aread()).decode("utf-8", errors="replace")
+                    raise RuntimeError(f"HTTP {response.status_code}: {body[:300]}")
+
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw or raw == "[DONE]":
+                        continue
+                    try:
+                        event = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    ev_type = event.get("type")
+                    if ev_type == "content_block_delta":
+                        delta = event.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            yield str(delta["text"])
+                    elif ev_type == "error":
+                        err = event.get("error") or {}
+                        raise RuntimeError(str(err.get("message") or err))
+
     def _call_gemini(self, system_prompt: str, user_prompt: str, history: list[ChatTurn]) -> str:
+        return "".join(self._iter_gemini(system_prompt, user_prompt, history)).strip()
+
+    def _iter_gemini(self, system_prompt: str, user_prompt: str, history: list[ChatTurn]):
         from google import genai
         from google.genai import types
 
@@ -113,17 +324,21 @@ class LLMService:
             history_lines = [f"{t.role.upper()}: {t.content}" for t in recent]
             history_text = "Recent conversation:\n" + "\n".join(history_lines) + "\n\n"
 
-        response = client.models.generate_content(
+        for chunk in client.models.generate_content_stream(
             model=self.settings.gemini_model,
             contents=f"{history_text}{user_prompt}",
             config=types.GenerateContentConfig(
                 system_instruction=system_prompt,
                 temperature=0.2,
             ),
-        )
-        return (response.text or "").strip()
+        ):
+            if chunk.text:
+                yield chunk.text
 
     def _call_openai(self, system_prompt: str, user_prompt: str, history: list[ChatTurn]) -> str:
+        return "".join(self._iter_openai(system_prompt, user_prompt, history)).strip()
+
+    def _iter_openai(self, system_prompt: str, user_prompt: str, history: list[ChatTurn]):
         from openai import OpenAI
 
         client = OpenAI(api_key=self.settings.openai_api_key.strip())
@@ -132,9 +347,13 @@ class LLMService:
             messages.append({"role": turn.role, "content": turn.content})
         messages.append({"role": "user", "content": user_prompt})
 
-        response = client.chat.completions.create(
+        stream = client.chat.completions.create(
             model=self.settings.openai_model,
             messages=messages,  # type: ignore[arg-type]
             temperature=0.2,
+            stream=True,
         )
-        return (response.choices[0].message.content or "").strip()
+        for chunk in stream:
+            delta = chunk.choices[0].delta.content if chunk.choices else None
+            if delta:
+                yield delta

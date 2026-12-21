@@ -46,3 +46,30 @@ def test_normalize_article_handles_minimal_payload():
     assert art.id == 999
     assert art.is_breaking is True
     assert art.summary == "First paragraph here."
+
+
+def test_build_request_headers_and_query_params():
+    from app.config import Settings
+
+    svc = ArticleService(
+        Settings(
+            rsamachar_api_token="secret-token-123",
+            rsamachar_api_header_name="X-Api-Key",
+            rsamachar_api_header_value="my-key",
+            rsamachar_api_limit=25,
+            rsamachar_api_offset=5,
+        )
+    )
+    headers = svc._build_request_headers()
+    assert headers["Authorization"] == "Bearer secret-token-123"
+    assert headers["X-Api-Key"] == "my-key"
+
+    assert svc._build_query_params() == {"limit": 25, "offset": 5}
+    assert svc._build_query_params(limit=10, offset=0, search="बिहार") == {
+        "limit": 10,
+        "offset": 0,
+        "search": "बिहार",
+    }
+
+    svc_prefixed = ArticleService(Settings(rsamachar_api_token="Bearer already-prefixed"))
+    assert svc_prefixed._build_request_headers()["Authorization"] == "Bearer already-prefixed"

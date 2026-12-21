@@ -161,15 +161,60 @@ class ArticleService:
             self._feed_source = "sample_fallback"
             return self._articles
 
-    async def _fetch_from_remote(self) -> list[Article] | None:
+    def _build_request_headers(self) -> dict[str, str]:
+        """Build HTTP headers for the Rsamachar API request."""
+        headers = {"Accept": "application/json", "User-Agent": "RsamacharChatbot/1.0"}
+        token = self.settings.rsamachar_api_token.strip()
+        if token:
+            headers["Authorization"] = token if token.lower().startswith("bearer ") else f"Bearer {token}"
+        custom_name = self.settings.rsamachar_api_header_name.strip()
+        custom_val = self.settings.rsamachar_api_header_value.strip()
+        if custom_name and custom_val:
+            headers[custom_name] = custom_val
+        return headers
+
+    def _build_query_params(
+        self,
+        limit: int | None = None,
+        offset: int | None = None,
+        search: str | None = None,
+    ) -> dict[str, str | int]:
+        """Build query parameters (limit, offset, search) for Rsamachar API."""
+        params: dict[str, str | int] = {
+            "limit": limit if limit is not None else self.settings.rsamachar_api_limit,
+            "offset": offset if offset is not None else self.settings.rsamachar_api_offset,
+        }
+        if search and search.strip():
+            params["search"] = search.strip()
+        return params
+
+    async def search_remote(
+        self,
+        search: str,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> list[Article]:
+        """Query the live Rsamachar API directly with ?limit=&offset=&search=."""
+        if not search.strip():
+            return []
+        fetched = await self._fetch_from_remote(limit=limit, offset=offset, search=search.strip())
+        return fetched or []
+
+    async def _fetch_from_remote(
+        self,
+        limit: int | None = None,
+        offset: int | None = None,
+        search: str | None = None,
+    ) -> list[Article] | None:
         """Fetch and validate articles from RSAMACHAR_API_URL."""
+        params = self._build_query_params(limit=limit, offset=offset, search=search)
         try:
             async with httpx.AsyncClient(
                 timeout=self.settings.request_timeout_seconds,
                 follow_redirects=True,
-                headers={"Accept": "application/json", "User-Agent": "RsamacharChatbot/1.0"},
+                headers=self._build_request_headers(),
             ) as client:
-                response = await client.get(self.settings.rsamachar_api_url)
+                response = await client.get(self.settings.rsamachar_api_url, params=params)
                 response.raise_for_status()
                 payload = response.json()
         except Exception as exc:

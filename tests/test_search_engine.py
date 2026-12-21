@@ -26,6 +26,11 @@ def test_language_detection():
 
 def test_intent_detection():
     assert detect_intent("नमस्ते")[0] == "greeting"
+    assert detect_intent("hello")[0] == "greeting"
+    assert detect_intent("today news")[0] == "latest"
+    assert detect_intent("latest news")[0] == "latest"
+    assert detect_intent("aaj ki khabar")[0] == "latest"
+    assert detect_intent("hello today news")[0] == "latest"
     assert detect_intent("breaking news dikhao")[0] == "breaking"
     assert detect_intent("live update")[0] == "live"
     assert detect_intent("politics news") == ("category", "politics")

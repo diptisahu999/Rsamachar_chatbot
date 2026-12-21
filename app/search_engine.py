@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Literal
-
-from rapidfuzz import fuzz
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
 from app.models import Article, ArticleCard
 
@@ -394,7 +393,18 @@ def detect_intent(query: str, category_filter: str | None = None) -> tuple[str, 
     meaningful = [t for t in tokens if t not in _STOPWORDS]
 
     greeting_words = {"hi", "hello", "hey", "namaste", "namaskar", "नमस्ते", "नमस्कार", "हेलो", "हाय"}
-    if tokens and len(tokens) <= 3 and all(t in greeting_words or t in _STOPWORDS for t in tokens):
+    news_request_words = {
+        "news", "latest", "today", "aaj", "khabar", "khabre", "khabren", "samachar",
+        "headlines", "headline", "breaking", "live", "update", "updates",
+        "खबर", "खबरें", "समाचार", "ताजा", "ताज़ा", "आज", "ब्रेकिंग", "लाइव",
+    }
+    if (
+        tokens
+        and len(tokens) <= 3
+        and any(t in greeting_words for t in tokens)
+        and not any(t in news_request_words for t in tokens)
+        and all(t in greeting_words or t in _STOPWORDS for t in tokens)
+    ):
         return "greeting", category_filter
 
     help_words = {"help", "features", "madad", "मदद"}
@@ -433,56 +443,133 @@ def detect_intent(query: str, category_filter: str | None = None) -> tuple[str, 
     return "search", category_filter
 
 
+def _char_wb_ngrams(text: str, min_n: int = 3, max_n: int = 5) -> Counter[str]:
+    """Generate scikit-learn style char_wb n-grams using pure Python."""
+    counts: Counter[str] = Counter()
+    for word in text.split():
+        padded = f" {word} "
+        length = len(padded)
+        for n in range(min_n, max_n + 1):
+            if length < n:
+                continue
+            for i in range(length - n + 1):
+                counts[padded[i : i + n]] += 1
+    return counts
+
+
+def _partial_ratio(needle: str, haystack: str) -> float:
+    """Pure-Python partial fuzzy similarity score in [0, 100]."""
+    if not needle or not haystack:
+        return 0.0
+    if needle in haystack:
+        return 100.0
+    if len(haystack) <= len(needle):
+        return SequenceMatcher(None, needle, haystack).ratio() * 100.0
+
+    m = len(needle)
+    best = 0.0
+    matcher = SequenceMatcher(None, needle, haystack)
+    for block in matcher.get_matching_blocks():
+        if block.size == 0:
+            continue
+        start = max(0, block.b - block.a)
+        window = haystack[start : start + m]
+        score = SequenceMatcher(None, needle, window).ratio() * 100.0
+        if score > best:
+            best = score
+            if best >= 99.5:
+                return 100.0
+    return best
+
+
 @dataclass
 class _IndexedArticle:
     article: Article
     search_blob: str
     roman_title: str
     roman_blob: str
+    tfidf_vec: dict[str, float]
 
 
 class ArticleSearchEngine:
-    """Hybrid TF-IDF + Fuzzy + Cross-Script search engine over Rsamachar articles."""
+    """Pure-Python hybrid TF-IDF + Fuzzy + Cross-Script search engine over Rsamachar articles."""
 
     def __init__(self) -> None:
         self._signature: tuple[tuple[int, str], ...] = ()
         self._indexed: list[_IndexedArticle] = []
-        self._vectorizer: TfidfVectorizer | None = None
-        self._matrix = None
+        self._idf: dict[str, float] = {}
 
     def _ensure_index(self, articles: list[Article]) -> None:
         sig = tuple((a.id, a.title) for a in articles)
         if sig == self._signature and self._indexed:
             return
 
-        self._indexed = []
-        corpus: list[str] = []
+        docs_meta: list[tuple[Article, str, str, str, Counter[str]]] = []
+        df: Counter[str] = Counter()
+
         for art in articles:
             roman_title = normalize_latin_query(romanize_devanagari(art.title))
             roman_body = normalize_latin_query(romanize_devanagari(art.clean_text))
             roman_cat = normalize_latin_query(romanize_devanagari(art.category.name))
-            # Repeat title for higher lexical importance
             search_blob = (
                 f"{art.title} {art.title} {art.category.name} {art.category.slug} "
                 f"{art.clean_text} {roman_title} {roman_title} {roman_cat} {roman_body}"
             ).lower()
+            tf = _char_wb_ngrams(search_blob)
+            for gram in tf:
+                df[gram] += 1
+            docs_meta.append((art, search_blob, roman_title, f"{roman_title} {roman_cat} {roman_body}", tf))
+
+        n_docs = len(docs_meta)
+        self._idf = {gram: math.log((1.0 + n_docs) / (1.0 + count)) + 1.0 for gram, count in df.items()}
+
+        self._indexed = []
+        for art, search_blob, roman_title, roman_blob, tf in docs_meta:
+            vec: dict[str, float] = {}
+            norm_sq = 0.0
+            for gram, freq in tf.items():
+                w = float(freq) * self._idf.get(gram, 1.0)
+                vec[gram] = w
+                norm_sq += w * w
+            norm = math.sqrt(norm_sq) or 1.0
+            for gram in vec:
+                vec[gram] /= norm
+
             self._indexed.append(
                 _IndexedArticle(
                     article=art,
                     search_blob=search_blob,
                     roman_title=roman_title,
-                    roman_blob=f"{roman_title} {roman_cat} {roman_body}",
+                    roman_blob=roman_blob,
+                    tfidf_vec=vec,
                 )
             )
-            corpus.append(search_blob)
 
         self._signature = sig
-        if corpus:
-            self._vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=1)
-            self._matrix = self._vectorizer.fit_transform(corpus)
-        else:
-            self._vectorizer = None
-            self._matrix = None
+
+    def _query_tfidf(self, query_text: str) -> dict[str, float]:
+        tf = _char_wb_ngrams(query_text)
+        vec: dict[str, float] = {}
+        norm_sq = 0.0
+        for gram, freq in tf.items():
+            idf = self._idf.get(gram)
+            if idf is None:
+                continue
+            w = float(freq) * idf
+            vec[gram] = w
+            norm_sq += w * w
+        norm = math.sqrt(norm_sq) or 1.0
+        for gram in vec:
+            vec[gram] /= norm
+        return vec
+
+    @staticmethod
+    def _cosine(vec_a: dict[str, float], vec_b: dict[str, float]) -> float:
+        if not vec_a or not vec_b:
+            return 0.0
+        if len(vec_a) > len(vec_b):
+            vec_a, vec_b = vec_b, vec_a
+        return sum(val * vec_b.get(k, 0.0) for k, val in vec_a.items())
 
     def search(
         self,
@@ -513,12 +600,7 @@ class ArticleSearchEngine:
         raw_tokens = [t.lower() for t in _TOKEN_RE.findall(query) if len(t) >= 2 and t.lower() not in _STOPWORDS]
         expanded_query = f"{query.lower()} {normalize_latin_query(query)} {' '.join(keywords)}".strip()
 
-        tfidf_scores: dict[int, float] = {}
-        if self._vectorizer is not None and self._matrix is not None and expanded_query:
-            q_vec = self._vectorizer.transform([expanded_query])
-            sims = cosine_similarity(q_vec, self._matrix).ravel()
-            for idx in filtered_indices:
-                tfidf_scores[idx] = float(sims[idx])
+        q_vec = self._query_tfidf(expanded_query) if expanded_query else {}
 
         scored: list[tuple[Article, float]] = []
         for idx in filtered_indices:
@@ -527,7 +609,7 @@ class ArticleSearchEngine:
             title_low = art.title.lower()
             body_low = art.clean_text.lower()
 
-            score = tfidf_scores.get(idx, 0.0) * 3.0
+            score = self._cosine(q_vec, item.tfidf_vec) * 3.0
 
             # Exact and expanded keyword matches
             matched_keywords = 0
@@ -544,13 +626,13 @@ class ArticleSearchEngine:
                 norm_tok = normalize_latin_query(tok)
                 if len(norm_tok) >= 4:
                     best_title_fuzz = max(
-                        fuzz.partial_ratio(norm_tok, item.roman_title),
-                        fuzz.partial_ratio(tok, title_low),
+                        _partial_ratio(norm_tok, item.roman_title),
+                        _partial_ratio(tok, title_low),
                     )
                     if best_title_fuzz >= 84:
                         score += 1.1 * (best_title_fuzz / 100.0)
                     else:
-                        best_body_fuzz = fuzz.partial_ratio(norm_tok, item.roman_blob[:1200])
+                        best_body_fuzz = _partial_ratio(norm_tok, item.roman_blob[:1200])
                         if best_body_fuzz >= 88:
                             score += 0.45 * (best_body_fuzz / 100.0)
 

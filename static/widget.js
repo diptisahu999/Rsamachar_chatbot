@@ -253,18 +253,108 @@
     addMessage("user", msg);
     input.value = "";
 
+    const botDiv = document.createElement("div");
+    botDiv.className = "msg bot";
+    const textSpan = document.createElement("div");
+    botDiv.appendChild(textSpan);
+    const cardsWrap = document.createElement("div");
+    botDiv.appendChild(cardsWrap);
+    messagesEl.appendChild(botDiv);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+
+    let fullReply = "";
+    let displayed = "";
+    let queue = "";
+    let ended = false;
+    let pendingArticles = [];
+    let finalMeta = null;
+    let doneResolver = null;
+
+    const renderCards = (articles) => {
+      cardsWrap.innerHTML = "";
+      (articles || []).slice(0, 2).forEach((art) => {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML = `
+          <div class="card-title">${escapeHtml(art.title)}</div>
+          <a href="${escapeHtml(art.full_url)}" target="_blank" rel="noopener noreferrer">Read full story ↗</a>
+        `;
+        cardsWrap.appendChild(card);
+      });
+    };
+
+    const timer = setInterval(() => {
+      if (queue.length > 0) {
+        const step = queue.length > 160 ? 8 : 3;
+        displayed += queue.slice(0, step);
+        queue = queue.slice(step);
+        textSpan.textContent = displayed;
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      } else if (ended) {
+        clearInterval(timer);
+        renderCards(pendingArticles);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        if (doneResolver) doneResolver();
+      }
+    }, 18);
+
     try {
-      const res = await fetch(`${apiBase}/api/chat`, {
+      const res = await fetch(`${apiBase}/api/chat/stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: msg, history: history.slice(-6), language: "auto", use_llm: true }),
       });
-      const data = await res.json();
-      history.push({ role: "user", content: msg }, { role: "assistant", content: data.reply });
-      addMessage("bot", data.reply, data.articles || []);
-      setChips(data.suggestions || []);
+      if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+
+      const handleBlock = (block) => {
+        const lines = block.split("\n");
+        let ev = "message";
+        const dataLines = [];
+        for (const line of lines) {
+          if (line.startsWith("event:")) ev = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        if (!dataLines.length) return;
+        const payload = JSON.parse(dataLines.join("\n"));
+        if (ev === "start") {
+          pendingArticles = payload.articles || [];
+        } else if (ev === "delta") {
+          const chunk = payload.text || "";
+          fullReply += chunk;
+          queue += chunk;
+        } else if (ev === "done") {
+          finalMeta = payload;
+          pendingArticles = payload.articles || [];
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n");
+        let idx;
+        while ((idx = buffer.indexOf("\n\n")) !== -1) {
+          const block = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 2);
+          if (block) handleBlock(block);
+        }
+      }
+      if (buffer.trim()) handleBlock(buffer.trim());
+
+      await new Promise((resolve) => {
+        doneResolver = resolve;
+        ended = true;
+      });
+
+      history.push({ role: "user", content: msg }, { role: "assistant", content: fullReply });
+      setChips((finalMeta && finalMeta.suggestions) || []);
     } catch (err) {
-      addMessage("bot", "Unable to reach Rsamachar chatbot server.");
+      clearInterval(timer);
+      textSpan.textContent = "Unable to reach Rsamachar chatbot server.";
     }
   }
 

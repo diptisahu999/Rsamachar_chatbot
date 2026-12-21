@@ -125,6 +125,75 @@ function removeTypingIndicator() {
   if (el) el.remove();
 }
 
+function createStreamingMessage() {
+  const row = document.createElement("div");
+  row.className = "msg-row assistant";
+
+  const bubble = document.createElement("div");
+  bubble.className = "msg-bubble streaming-cursor";
+  row.appendChild(bubble);
+
+  const cardsContainer = document.createElement("div");
+  row.appendChild(cardsContainer);
+
+  const metaEl = document.createElement("div");
+  metaEl.className = "msg-meta";
+  row.appendChild(metaEl);
+
+  chatMessages.appendChild(row);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+
+  let displayedText = "";
+  let pendingQueue = "";
+  let streamEnded = false;
+  let pendingMeta = "";
+  let pendingCards = [];
+  let onDrainComplete = null;
+
+  const timer = setInterval(() => {
+    if (pendingQueue.length > 0) {
+      // Reveal 3 chars per tick (~150 chars/sec) so bursts still animate smoothly.
+      const step = pendingQueue.length > 180 ? 8 : 3;
+      displayedText += pendingQueue.slice(0, step);
+      pendingQueue = pendingQueue.slice(step);
+      bubble.innerHTML = formatMessageText(displayedText);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+    } else if (streamEnded) {
+      clearInterval(timer);
+      bubble.classList.remove("streaming-cursor");
+      if (pendingMeta) metaEl.textContent = pendingMeta;
+      if (pendingCards && pendingCards.length > 0) {
+        const grid = document.createElement("div");
+        grid.className = "cards-grid";
+        pendingCards.forEach((art) => grid.appendChild(createArticleCard(art)));
+        cardsContainer.appendChild(grid);
+      }
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+      if (onDrainComplete) onDrainComplete();
+    }
+  }, 18);
+
+  return {
+    pushText(chunk) {
+      pendingQueue += chunk;
+    },
+    setCards(articles) {
+      pendingCards = articles || [];
+    },
+    finish(meta) {
+      pendingMeta = meta || "";
+      streamEnded = true;
+      return new Promise((resolve) => {
+        if (!pendingQueue.length && !bubble.classList.contains("streaming-cursor")) {
+          resolve();
+        } else {
+          onDrainComplete = resolve;
+        }
+      });
+    },
+  };
+}
+
 async function sendMessage(text) {
   const trimmed = (text || "").trim();
   if (!trimmed) return;
@@ -135,8 +204,11 @@ async function sendMessage(text) {
   sendBtn.disabled = true;
   appendTypingIndicator();
 
+  let streamView = null;
+  let fullReply = "";
+
   try {
-    const res = await fetch("/api/chat", {
+    const res = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -148,18 +220,67 @@ async function sendMessage(text) {
       }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    if (!res.body) throw new Error("Streaming body unavailable");
+
     removeTypingIndicator();
+    streamView = createStreamingMessage();
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let finalMeta = null;
+
+    const handleEventBlock = (block) => {
+      const lines = block.split("\n");
+      let eventName = "message";
+      const dataLines = [];
+      for (const line of lines) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (!dataLines.length) return;
+      const payload = JSON.parse(dataLines.join("\n"));
+
+      if (eventName === "start") {
+        streamView.setCards(payload.articles || []);
+      } else if (eventName === "delta") {
+        const chunk = payload.text || "";
+        fullReply += chunk;
+        streamView.pushText(chunk);
+      } else if (eventName === "done") {
+        finalMeta = payload;
+        streamView.setCards(payload.articles || []);
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n");
+      let sepIdx;
+      while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
+        const block = buffer.slice(0, sepIdx).trim();
+        buffer = buffer.slice(sepIdx + 2);
+        if (block) handleEventBlock(block);
+      }
+    }
+    if (buffer.trim()) handleEventBlock(buffer.trim());
 
     history.push({ role: "user", content: trimmed });
-    history.push({ role: "assistant", content: data.reply });
+    history.push({ role: "assistant", content: fullReply });
 
-    const meta = `Mode: ${data.mode} • Intent: ${data.intent} • Lang: ${data.detected_language}`;
-    appendMessage("assistant", data.reply, data.articles || [], meta);
-    renderSuggestions(data.suggestions || []);
+    const metaStr = finalMeta
+      ? `Mode: ${finalMeta.mode} • Intent: ${finalMeta.intent} • Lang: ${finalMeta.detected_language}`
+      : "";
+    await streamView.finish(metaStr);
+    renderSuggestions((finalMeta && finalMeta.suggestions) || []);
   } catch (err) {
     removeTypingIndicator();
-    appendMessage("assistant", `माफ़ कीजिए, अनुरोध पूरा नहीं हो सका (${err.message}). कृपया पुनः प्रयास करें।`);
+    if (streamView) {
+      await streamView.finish("");
+    } else {
+      appendMessage("assistant", `माफ़ कीजिए, अनुरोध पूरा नहीं हो सका (${err.message}). कृपया पुनः प्रयास करें।`);
+    }
   } finally {
     sendBtn.disabled = false;
     chatInput.focus();
@@ -181,7 +302,9 @@ async function loadStatusAndSidebar() {
       const llmText = health.llm_active_provider
         ? `AI: ${health.llm_active_provider.toUpperCase()} + Hybrid Search`
         : "AI: Hybrid Multilingual Search";
-      engineStatusText.textContent = llmText;
+      engineStatusText.textContent = health.llm_last_error
+        ? `${llmText} (LLM err: ${health.llm_last_error})`
+        : llmText;
     }
 
     if (catRes.ok) {

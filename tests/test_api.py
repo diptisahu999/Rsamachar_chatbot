@@ -8,6 +8,7 @@ from app.article_service import ArticleService
 from app.config import Settings
 from app.llm_service import LLMService
 from app.main import create_app
+from app.web_search import WebSearchResult, WebSearchService
 
 
 def _make_test_client() -> TestClient:
@@ -16,6 +17,7 @@ def _make_test_client() -> TestClient:
         rsamachar_api_url="http://127.0.0.1:9/unreachable",
         sample_articles_path=sample_path,
         llm_provider="none",
+        enable_web_search=False,
         request_timeout_seconds=0.2,
     )
     app = create_app(
@@ -84,3 +86,87 @@ def test_web_ui_and_widget_served():
         widget = client.get("/static/widget.js")
         assert widget.status_code == 200
         assert "rsamachar-chat-widget-root" in widget.text
+
+
+def test_chat_uses_llm_fallback_when_no_article_matches():
+    sample_path = Path(__file__).resolve().parent.parent / "data" / "sample_articles.json"
+    settings = Settings(
+        rsamachar_api_url="http://127.0.0.1:9/unreachable",
+        sample_articles_path=sample_path,
+        llm_provider="anthropic",
+        anthropic_auth_token="sk-test",
+        enable_web_search=False,
+        request_timeout_seconds=0.2,
+    )
+
+    class StubLLM(LLMService):
+        async def _call_anthropic(self, system_prompt, user_prompt, history, transport=None):
+            return "Real-time gold prices are not in the Rsamachar feed; check live bullion rates."
+
+    app = create_app(
+        settings=settings,
+        article_service=ArticleService(settings),
+        llm_service=StubLLM(settings),
+    )
+    with TestClient(app) as client:
+        res = client.post("/api/chat", json={"message": "today gold price"})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["mode"] == "anthropic"
+        assert data["articles"] == []
+        assert "gold prices" in data["reply"].lower()
+
+
+def test_chat_uses_web_search_and_llm_when_no_article_matches():
+    sample_path = Path(__file__).resolve().parent.parent / "data" / "sample_articles.json"
+    settings = Settings(
+        rsamachar_api_url="http://127.0.0.1:9/unreachable",
+        sample_articles_path=sample_path,
+        llm_provider="anthropic",
+        anthropic_auth_token="sk-test",
+        enable_web_search=True,
+        request_timeout_seconds=0.2,
+    )
+
+    class StubWebSearch(WebSearchService):
+        async def search(self, query, language="en", max_results=None):
+            return [
+                WebSearchResult(
+                    title="Gold Rate Today: 24K Rs 78,500 per 10g",
+                    url="https://example.com/gold-today",
+                    snippet="Today 24K gold rate in India is Rs 78,500 per 10g.",
+                    source="Google News",
+                )
+            ]
+
+    class StubLLM(LLMService):
+        async def _call_anthropic(self, system_prompt, user_prompt, history, transport=None):
+            assert "78,500" in user_prompt
+            return "Today's 24K gold price in India is around ₹78,500 per 10g based on Google News."
+
+    app = create_app(
+        settings=settings,
+        article_service=ArticleService(settings),
+        llm_service=StubLLM(settings),
+        web_search_service=StubWebSearch(settings),
+    )
+    with TestClient(app) as client:
+        res = client.post("/api/chat", json={"message": "gold price"})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["mode"] == "anthropic+web"
+        assert data["source"] == "web_search"
+        assert len(data["articles"]) == 1
+        assert "78,500" in data["reply"]
+
+
+def test_chat_stream_endpoint_emits_sse_events():
+    with _make_test_client() as client:
+        with client.stream("POST", "/api/chat/stream", json={"message": "Bihar train news"}) as res:
+            assert res.status_code == 200
+            assert res.headers["content-type"].startswith("text/event-stream")
+            raw = "".join(res.iter_text())
+        assert "event: start" in raw
+        assert "event: delta" in raw
+        assert "event: done" in raw
+        assert "6057" in raw

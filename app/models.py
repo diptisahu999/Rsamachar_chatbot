@@ -94,3 +94,4 @@ class HealthResponse(BaseModel):
     feed_source: str
     cache_age_seconds: float | None = None
     llm_active_provider: str | None = None
+    llm_last_error: str | None = None
