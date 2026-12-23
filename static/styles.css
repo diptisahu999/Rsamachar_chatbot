@@ -654,6 +654,21 @@ html, body {
   border-color: var(--navy);
 }
 
+.btn-mic:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+body.is-busy .rs-nav-strip,
+body.is-busy .quick-filter-row,
+body.is-busy .category-list,
+body.is-busy .headline-list,
+body.is-busy .suggestion-bar,
+body.is-busy .breaking-ticker {
+  pointer-events: none;
+  opacity: 0.65;
+}
+
 .btn-mic.listening {
   background: var(--red);
   color: #fff;

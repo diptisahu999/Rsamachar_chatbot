@@ -110,8 +110,18 @@ class WebSearchService:
 
     @staticmethod
     def _normalize_web_query(query: str) -> str:
-        """Fix common English typos like 'gold prize' -> 'gold price' for web search."""
-        return _PRICE_TYPO_RE.sub(r"\1 price", query.strip())
+        """Fix common typos and expand Hinglish category terms for better web search results."""
+        cleaned = _PRICE_TYPO_RE.sub(r"\1 price", query.strip())
+        low = cleaned.lower()
+        hinglish_web_map = {
+            "khel": "India sports cricket news",
+            "खेल": "खेल समाचार क्रिकेट",
+            "siyasat": "India politics news",
+            "manoranjan": "Bollywood entertainment news",
+            "rashtriya": "India national news",
+            "antarrashtriya": "world international news",
+        }
+        return hinglish_web_map.get(low, cleaned)
 
     async def search(
         self,

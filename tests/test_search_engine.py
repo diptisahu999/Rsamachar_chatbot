@@ -34,6 +34,9 @@ def test_intent_detection():
     assert detect_intent("breaking news dikhao")[0] == "breaking"
     assert detect_intent("live update")[0] == "live"
     assert detect_intent("politics news") == ("category", "politics")
+    assert detect_intent("khel") == ("category", "sports")
+    assert detect_intent("खेल") == ("category", "sports")
+    assert detect_intent("sports news") == ("category", "sports")
     assert detect_intent("Bihar train news")[0] == "search"
 
 

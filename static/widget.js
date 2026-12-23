@@ -246,6 +246,8 @@
   const micBtn = shadow.getElementById("micBtn");
   const history = [];
   let recognitionRef = null;
+  let isWidgetSending = false;
+  const sendButtonEl = shadow.querySelector(".send-btn");
 
   if (micBtn) {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -324,8 +326,13 @@
   }
 
   async function send(text) {
+    if (isWidgetSending) return;
     const msg = (text || "").trim();
     if (!msg) return;
+    isWidgetSending = true;
+    input.disabled = true;
+    if (sendButtonEl) sendButtonEl.disabled = true;
+    if (micBtn) micBtn.disabled = true;
     addMessage("user", msg);
     input.value = "";
 
@@ -431,6 +438,11 @@
     } catch (err) {
       clearInterval(timer);
       textSpan.textContent = "Unable to reach Rsamachar chatbot server.";
+    } finally {
+      isWidgetSending = false;
+      input.disabled = false;
+      if (sendButtonEl) sendButtonEl.disabled = false;
+      if (micBtn) micBtn.disabled = false;
     }
   }
 

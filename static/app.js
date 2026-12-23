@@ -22,6 +22,19 @@ let activeCategory = null;
 let autoVoiceEnabled = false;
 let activeRecognition = null;
 let activeSpeakButton = null;
+let isSending = false;
+let activeStreamController = null;
+let activeStreamView = null;
+const DEFAULT_SEND_LABEL = "Send / खोजें";
+
+function setBusyState(busy) {
+  isSending = busy;
+  document.body.classList.toggle("is-busy", busy);
+  sendBtn.disabled = busy;
+  sendBtn.textContent = busy ? "Waiting..." : DEFAULT_SEND_LABEL;
+  chatInput.disabled = busy;
+  if (micBtn) micBtn.disabled = busy;
+}
 
 function escapeHtml(text) {
   return String(text || "")
@@ -274,26 +287,39 @@ function createStreamingMessage() {
         }
       });
     },
+    cancel() {
+      clearInterval(timer);
+      bubble.classList.remove("streaming-cursor");
+      if (onDrainComplete) onDrainComplete();
+    },
   };
 }
 
 async function sendMessage(text) {
+  if (isSending) return;
   const trimmed = (text || "").trim();
   if (!trimmed) return;
 
+  if (activeRecognition) {
+    activeRecognition.stop();
+  }
+  stopSpeech();
   closeMobileSidebar();
   appendMessage("user", trimmed);
   chatInput.value = "";
-  sendBtn.disabled = true;
+  setBusyState(true);
   appendTypingIndicator();
 
   let streamView = null;
   let fullReply = "";
+  const controller = new AbortController();
+  activeStreamController = controller;
 
   try {
     const res = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
       body: JSON.stringify({
         message: trimmed,
         history: history.slice(-10),
@@ -307,6 +333,7 @@ async function sendMessage(text) {
 
     removeTypingIndicator();
     streamView = createStreamingMessage();
+    activeStreamView = streamView;
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8");
@@ -359,13 +386,17 @@ async function sendMessage(text) {
     renderSuggestions((finalMeta && finalMeta.suggestions) || []);
   } catch (err) {
     removeTypingIndicator();
-    if (streamView) {
+    if (err && err.name === "AbortError") {
+      if (streamView) streamView.cancel();
+    } else if (streamView) {
       await streamView.finish("");
     } else {
       appendMessage("assistant", `माफ़ कीजिए, अनुरोध पूरा नहीं हो सका (${err.message}). कृपया पुनः प्रयास करें।`);
     }
   } finally {
-    sendBtn.disabled = false;
+    if (activeStreamController === controller) activeStreamController = null;
+    if (activeStreamView === streamView) activeStreamView = null;
+    setBusyState(false);
     chatInput.focus();
   }
 }
@@ -386,6 +417,7 @@ async function loadStatusAndSidebar() {
       allBtn.className = `chip ${activeCategory === null ? "active" : ""}`;
       allBtn.textContent = "सभी / All";
       allBtn.addEventListener("click", () => {
+        if (isSending) return;
         activeCategory = null;
         loadStatusAndSidebar();
       });
@@ -396,6 +428,7 @@ async function loadStatusAndSidebar() {
         homeNav.className = `rs-nav-btn ${activeCategory === null ? "active" : ""}`;
         homeNav.textContent = "होम";
         homeNav.addEventListener("click", () => {
+          if (isSending) return;
           activeCategory = null;
           loadStatusAndSidebar();
           sendMessage("ताज़ा खबरें दिखाओ");
@@ -405,7 +438,10 @@ async function loadStatusAndSidebar() {
         const latestNav = document.createElement("button");
         latestNav.className = "rs-nav-btn";
         latestNav.textContent = "ताजा खबर";
-        latestNav.addEventListener("click", () => sendMessage("ताज़ा खबरें दिखाओ"));
+        latestNav.addEventListener("click", () => {
+          if (isSending) return;
+          sendMessage("ताज़ा खबरें दिखाओ");
+        });
         navCategoryStrip.appendChild(latestNav);
       }
 
@@ -414,6 +450,7 @@ async function loadStatusAndSidebar() {
         btn.className = `chip ${activeCategory === cat.slug ? "active" : ""}`;
         btn.textContent = `${cat.name} (${cat.count})`;
         btn.addEventListener("click", () => {
+          if (isSending) return;
           activeCategory = cat.slug;
           loadStatusAndSidebar();
           sendMessage(`${cat.name} की खबरें दिखाओ`);
@@ -425,6 +462,7 @@ async function loadStatusAndSidebar() {
           navBtn.className = `rs-nav-btn ${activeCategory === cat.slug ? "active" : ""}`;
           navBtn.textContent = cat.name;
           navBtn.addEventListener("click", () => {
+            if (isSending) return;
             activeCategory = cat.slug;
             loadStatusAndSidebar();
             sendMessage(`${cat.name} की खबरें दिखाओ`);
@@ -513,6 +551,16 @@ function toggleMobileSidebar() {
 }
 
 clearBtn.addEventListener("click", () => {
+  if (activeStreamController) {
+    activeStreamController.abort();
+    activeStreamController = null;
+  }
+  if (activeStreamView) {
+    activeStreamView.cancel();
+    activeStreamView = null;
+  }
+  removeTypingIndicator();
+  setBusyState(false);
   stopSpeech();
   resetWelcome();
 });
@@ -540,6 +588,7 @@ if (micBtn) {
     micBtn.style.display = "none";
   } else {
     micBtn.addEventListener("click", () => {
+      if (isSending) return;
       if (activeRecognition) {
         activeRecognition.stop();
         return;

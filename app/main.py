@@ -23,7 +23,13 @@ from app.models import (
     ChatResponse,
     HealthResponse,
 )
-from app.search_engine import ArticleSearchEngine, detect_intent, detect_language, extract_remote_search_term
+from app.search_engine import (
+    CATEGORY_DISPLAY_NAMES,
+    ArticleSearchEngine,
+    detect_intent,
+    detect_language,
+    extract_remote_search_term,
+)
 from app.web_search import WebSearchService
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -185,6 +191,17 @@ def create_app(
             matched = [(a, 1.0) for a in matched_arts[:4]]
         elif intent == "category" and target_category:
             matched_arts = [a for a in articles if a.category.slug.lower() == target_category.lower()]
+            if not matched_arts:
+                # Query remote Rsamachar API by category slug and Hindi name when category isn't in cache.
+                cat_hi = CATEGORY_DISPLAY_NAMES.get(target_category.lower(), target_category)
+                remote_hits = await art_svc.search_remote(search=target_category, limit=10, offset=0)
+                if not remote_hits and cat_hi != target_category:
+                    remote_hits = await art_svc.search_remote(search=cat_hi, limit=10, offset=0)
+                if remote_hits:
+                    cat_filtered = [
+                        a for a in remote_hits if a.category.slug.lower() == target_category.lower()
+                    ]
+                    matched_arts = cat_filtered or remote_hits
             matched = [(a, 1.0) for a in matched_arts[:4]]
         elif intent == "latest":
             matched_arts = articles[:4]
@@ -218,10 +235,14 @@ def create_app(
         # Only invoke Web Search + LLM when Rsamachar API did NOT return any matching article.
         web_results = []
         should_use_llm = False
-        if not matched_articles and intent == "search":
+        if not matched_articles and intent in {"search", "category"}:
             should_use_llm = True
             if cfg.enable_web_search:
-                web_results = await web_svc.search(query=query, language=language)
+                web_query = query
+                if intent == "category" and target_category:
+                    cat_hi = CATEGORY_DISPLAY_NAMES.get(target_category.lower(), target_category)
+                    web_query = f"{target_category} {cat_hi} news"
+                web_results = await web_svc.search(query=web_query, language=language)
                 if web_results:
                     matched_articles = web_svc.to_articles(web_results)
                     cards = web_svc.to_cards(web_results)
