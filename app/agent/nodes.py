@@ -5,6 +5,7 @@ Tavily search, evidence evaluation, and grounded streaming generation.
 """
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import re
 from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -280,12 +281,70 @@ def _build_web_search_query(raw_query: str) -> tuple[str, str | None]:
     return base_query, None
 
 
-def _build_article_cards(source_results: dict[str, Any], max_cards: int = 8) -> list[dict[str, Any]]:
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _article_ist_date(raw_value: Any) -> str | None:
+    """Convert an article's `published_at` value into an IST `YYYY-MM-DD` date string."""
+    if raw_value is None or raw_value == "":
+        return None
+    if isinstance(raw_value, (int, float)):
+        return datetime.fromtimestamp(float(raw_value), tz=_IST).strftime("%Y-%m-%d")
+    text = str(raw_value).strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromtimestamp(float(text), tz=_IST).strftime("%Y-%m-%d")
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_IST)
+    return dt.astimezone(_IST).strftime("%Y-%m-%d")
+
+
+def _filter_api_articles_by_date(
+    articles: list[dict[str, Any]],
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> list[dict[str, Any]]:
+    """Drop API articles whose IST date falls outside the explicitly requested past/date window."""
+    if not date_from and not date_to:
+        return articles
+    filtered: list[dict[str, Any]] = []
+    for art in articles:
+        art_date = _article_ist_date(art.get("published_at"))
+        if art_date is None:
+            continue
+        if date_from and art_date < date_from:
+            continue
+        if date_to and art_date > date_to:
+            continue
+        filtered.append(art)
+    return filtered
+
+
+def _build_article_cards(
+    source_results: dict[str, Any],
+    max_cards: int = 8,
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> list[dict[str, Any]]:
     """Build normalized ArticleCard dicts from API and web search payloads."""
     cards: list[dict[str, Any]] = []
     api_data = source_results.get("api") or {}
     if isinstance(api_data, dict):
-        for art in _iter_api_articles(api_data):
+        api_articles = _filter_api_articles_by_date(
+            _iter_api_articles(api_data),
+            date_from=date_from,
+            date_to=date_to,
+        )
+        for art in api_articles:
             cards.append(
                 {
                     "id": art.get("id"),
@@ -386,6 +445,14 @@ def _collect_videos(source_results: dict[str, Any]) -> list[dict[str, Any]]:
     return deduplicate_videos(collected)
 
 
+_EXTERNAL_TECH_OR_GLOBAL_RE = re.compile(
+    r"\b(?:google|gemini|gmail|openai|chatgpt|claude|anthropic|perplexity|deepseek|"
+    r"microsoft|apple|nvidia|tesla|spacex|nasa|meta|bitcoin|crypto|ethereum|"
+    r"artificial\s+intelligence|ai|llm|gpt|cybersecurity|software)\b",
+    re.IGNORECASE,
+)
+
+
 async def query_analyzer_node(
     state: AgentState,
     classifier_llm: Any | None = None,
@@ -441,15 +508,19 @@ async def query_analyzer_node(
     # Deterministic heuristic routing when running without an injected classifier LLM
     lowered = corrected_query.lower()
     q_filters = extract_date_and_location(corrected_query)
-    if any(
-        k in lowered
-        for k in (
-            "cricket", "sports", "ipl", "t20", "t20i", "odi", "test match", "bbl", "ispl",
-            "match", "mtch", "score", "scores", "who won", "who win", "winner",
-            "series", "trophy", "football", "fifa",
-            "world", "stock", "sensex", "nifty", "gold", "silver", "weather", "external",
-            "क्रिकेट", "खेल", "टी20", "मैच", "जीता", "जीती", "स्कोर", "मौसम", "सोना", "शेयर",
+    is_explicit_rsamachar = any(w in lowered for w in ("rsamachar", "bulletin", "bulletins"))
+    if (
+        any(
+            k in lowered
+            for k in (
+                "cricket", "sports", "ipl", "t20", "t20i", "odi", "test match", "bbl", "ispl",
+                "match", "mtch", "score", "scores", "who won", "who win", "winner",
+                "series", "trophy", "football", "fifa",
+                "world", "stock", "sensex", "nifty", "gold", "silver", "weather", "external",
+                "क्रिकेट", "खेल", "टी20", "मैच", "जीता", "जीती", "स्कोर", "मौसम", "सोना", "शेयर",
+            )
         )
+        or (_EXTERNAL_TECH_OR_GLOBAL_RE.search(lowered) and not is_explicit_rsamachar)
     ):
         category, sources = "EXTERNAL_KNOWLEDGE", ["web_search"]
     elif (q_filters.location or q_filters.date_from) and not any(k in lowered for k in ("today", "todays", "today's", "aaj", "aj", "आज")) and get_settings().rag_enabled:
@@ -958,13 +1029,19 @@ def _extract_citations(source_results: dict[str, Any]) -> list[dict[str, Any]]:
     return citations
 
 
-def _format_evidence_block(source_results: dict[str, Any]) -> str:
+def _format_evidence_block(
+    source_results: dict[str, Any],
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> str:
     """Format multi-source evidence into clearly labeled internal vs. external sections."""
     sections: list[str] = []
 
     api_data = source_results.get("api") or {}
     if isinstance(api_data, dict) and api_data.get("items"):
-        articles = _iter_api_articles(api_data)
+        raw_articles = _iter_api_articles(api_data)
+        articles = _filter_api_articles_by_date(raw_articles, date_from=date_from, date_to=date_to)
         if articles:
             lines = []
             for a in articles:
@@ -975,7 +1052,7 @@ def _format_evidence_block(source_results: dict[str, Any]) -> str:
                 url = f" ({a['full_url']})" if a.get("full_url") else ""
                 lines.append(f"- {a.get('title', 'Untitled')}{meta}{pub}{detail}{url}")
             sections.append("[INTERNAL: EXTERNAL API]\n" + "\n".join(lines))
-        else:
+        elif not raw_articles:
             sections.append(f"[INTERNAL: EXTERNAL API]\n{api_data['items']}")
 
     db_data = source_results.get("database") or {}
@@ -1093,6 +1170,21 @@ async def evidence_evaluator_node(
                     "evidence_reason": f"No retrieved articles matched location '{q_filters.location}'; checking other sources.",
                 }
 
+        if (q_filters.date_from or q_filters.date_to) and not rag_chunks and api_articles:
+            date_matched = _filter_api_articles_by_date(
+                api_articles,
+                date_from=q_filters.date_from,
+                date_to=q_filters.date_to,
+            )
+            if not date_matched:
+                return {
+                    "evidence_sufficient": False,
+                    "evidence_reason": (
+                        f"API articles did not match requested date ({q_filters.date_from or q_filters.date_to}); "
+                        "checking other sources."
+                    ),
+                }
+
         wants_fresh = bool(_RECENCY_TRIGGER_RE.search(query_text))
         if wants_fresh and rag_chunks and not api_articles:
             from datetime import datetime, timedelta, timezone
@@ -1141,9 +1233,18 @@ async def response_generator_node(
     sources_used = _contributing_sources(results)
     detected_lang = state.get("detected_language") or detect_language(query, override=state.get("language", "auto"))
 
-    evidence_text = _format_evidence_block(results)
+    q_filters = extract_date_and_location(state.get("rewritten_query") or query)
+    evidence_text = _format_evidence_block(
+        results,
+        date_from=q_filters.date_from,
+        date_to=q_filters.date_to,
+    )
     citations = _extract_citations(results)
-    articles = _build_article_cards(results)
+    articles = _build_article_cards(
+        results,
+        date_from=q_filters.date_from,
+        date_to=q_filters.date_to,
+    )
     videos = _collect_videos(results)
     suggestions = build_suggestions(query, detected_lang, articles)  # type: ignore[arg-type]
 

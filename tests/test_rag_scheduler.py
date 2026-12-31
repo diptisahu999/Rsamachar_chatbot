@@ -266,6 +266,33 @@ def test_extract_date_and_location_filters():
     assert f7.location is None
 
 
+def test_date_filter_drops_today_api_cards_when_parso_requested():
+    from datetime import datetime, timedelta, timezone
+    from app.agent.nodes import _build_article_cards, _format_evidence_block
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    dec29 = datetime(2026, 12, 29, 10, 0, tzinfo=ist).isoformat()
+    dec31 = datetime(2026, 12, 31, 16, 0, tzinfo=ist).isoformat()
+
+    source_results = {
+        "api": {
+            "items": [
+                {
+                    "articles": [
+                        {"id": 1, "title": "Today News", "published_at": dec31},
+                        {"id": 2, "title": "Parso News", "published_at": dec29},
+                    ]
+                }
+            ]
+        }
+    }
+    cards = _build_article_cards(source_results, date_from="2026-12-29", date_to="2026-12-29")
+    assert [c["title"] for c in cards] == ["Parso News"]
+    evidence = _format_evidence_block(source_results, date_from="2026-12-29", date_to="2026-12-29")
+    assert "Parso News" in evidence
+    assert "Today News" not in evidence
+
+
 def test_sanitizer_strips_cite_tags_bold_followups_and_duplicates():
     from app.agent.nodes import _split_answer_and_followups
 
@@ -295,6 +322,10 @@ async def test_t20_typo_routes_to_web_search():
     assert out["category"] == "EXTERNAL_KNOWLEDGE"
     assert out["selected_sources"] == ["web_search"]
     assert out["rewritten_query"] == "who win the last t20 match"
+
+    tech_out = await query_analyzer_node({"query": "what is the latest google gemini news", "messages": []})
+    assert tech_out["category"] == "EXTERNAL_KNOWLEDGE"
+    assert tech_out["selected_sources"] == ["web_search"]
 
 
 def test_spellfix_handles_news_and_hinglish_typos_without_mangling_brands():

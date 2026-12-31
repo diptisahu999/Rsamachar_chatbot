@@ -236,6 +236,74 @@ def _rrf_fuse(
     return fused
 
 
+async def _metadata_date_fallback_search(
+    *,
+    session: AsyncSession,
+    tenant_id: str,
+    user_id: str,
+    top_k: int = 5,
+    metadata_filters: dict[str, Any] | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    location: str | None = None,
+    location_terms: Sequence[str] | None = None,
+) -> list[RetrievalResult]:
+    """Return latest chunks matching strict date/location metadata when semantic similarity misses."""
+    stmt = (
+        select(
+            DocumentChunk.id,
+            DocumentChunk.document_id,
+            DocumentChunk.page_number,
+            DocumentChunk.content,
+            DocumentChunk.metadata_json,
+            Document.title,
+            Document.source_type,
+            Document.metadata_json.label("doc_metadata"),
+        )
+        .join(Document, Document.id == DocumentChunk.document_id)
+        .order_by(
+            Document.metadata_json["published_at"].astext.desc(),
+            Document.id.desc(),
+            DocumentChunk.chunk_index.asc(),
+        )
+        .limit(max(top_k * 3, 12))
+    )
+    stmt = _apply_access_and_metadata_filters(
+        stmt,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        metadata_filters=metadata_filters,
+        date_from=date_from,
+        date_to=date_to,
+        location=location,
+        location_terms=location_terms,
+    )
+
+    rows = (await session.execute(stmt)).all()
+    results: list[RetrievalResult] = []
+    seen_docs: set[int] = set()
+    for row in rows:
+        if row.document_id in seen_docs:
+            continue
+        seen_docs.add(row.document_id)
+        results.append(
+            RetrievalResult(
+                chunk_id=row.id,
+                document_id=row.document_id,
+                title=row.title,
+                source_type=row.source_type,
+                page_number=row.page_number,
+                content=row.content,
+                score=1.0,
+                retrieval_mode="metadata_date",
+                metadata={**(row.doc_metadata or {}), **(row.metadata_json or {})},
+            )
+        )
+        if len(results) >= top_k:
+            break
+    return results
+
+
 async def hybrid_search(
     *,
     session: AsyncSession,
@@ -265,6 +333,18 @@ async def hybrid_search(
         location=location,
         location_terms=location_terms,
     )
+    if not vec_hits and (date_from or date_to):
+        return await _metadata_date_fallback_search(
+            session=session,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            top_k=top_k,
+            metadata_filters=metadata_filters,
+            date_from=date_from,
+            date_to=date_to,
+            location=location,
+            location_terms=location_terms,
+        )
     kw_ids = await _keyword_search_ids(
         session=session,
         query=query,
