@@ -10,6 +10,7 @@ _IST = timezone(timedelta(hours=5, minutes=30))
 
 _TODAY_RE = re.compile(r"\b(today|todays|today's|aaj|aj)\b|(आज)", re.IGNORECASE)
 _YESTERDAY_RE = re.compile(r"\b(yesterday|kal)\b|(कल)", re.IGNORECASE)
+_DAY_BEFORE_YESTERDAY_RE = re.compile(r"\b(day\s+before\s+yesterday|parso|parson)\b|(परसों)", re.IGNORECASE)
 _TARIKH_RE = re.compile(r"\b([1-9]|[12]\d|3[01])\s*(?:tarikh|tareekh|taarikh)\b|([1-9]|[12]\d|3[01])\s*(?:तारीख|तारीख़)", re.IGNORECASE)
 
 _MONTH_MAP: dict[str, int] = {
@@ -85,7 +86,11 @@ def extract_date_and_location(query: str, *, now_ist: datetime | None = None) ->
     date_from: str | None = None
     date_to: str | None = None
 
-    if _YESTERDAY_RE.search(text):
+    if _DAY_BEFORE_YESTERDAY_RE.search(text):
+        dby = (now - timedelta(days=2)).strftime("%Y-%m-%d")
+        date_from = dby
+        date_to = dby
+    elif _YESTERDAY_RE.search(text):
         yday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
         date_from = yday
         date_to = yday

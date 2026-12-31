@@ -260,6 +260,11 @@ def test_extract_date_and_location_filters():
     assert f6.date_from == "2026-12-20"
     assert f6.location == "delhi"
 
+    f7 = extract_date_and_location("parso ke news chahiye", now_ist=now_ist)
+    assert f7.date_from == "2026-12-26"
+    assert f7.date_to == "2026-12-26"
+    assert f7.location is None
+
 
 def test_sanitizer_strips_cite_tags_bold_followups_and_duplicates():
     from app.agent.nodes import _split_answer_and_followups

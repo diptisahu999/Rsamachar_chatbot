@@ -51,14 +51,15 @@ _SEARCH_STOPWORDS = {
     "headlines", "in", "is", "latest", "list", "live", "me", "news", "of",
     "on", "please", "recent", "rsamachar", "search", "show", "stories", "story",
     "summarize", "summary", "tell", "the", "today", "todays", "top", "update",
-    "updates", "what",
+    "updates", "what", "yesterday",
     # Hinglish
-    "aaj", "aur", "batao", "bataye", "dikhao", "hai", "hain", "ka", "ke", "ki",
-    "khabar", "khabre", "khabren", "kya", "mein", "samachar", "taza", "taaza",
+    "aaj", "aur", "batao", "bataye", "chahiye", "dikhao", "hai", "hain", "ka",
+    "kal", "ke", "ki", "khabar", "khabre", "khabren", "kya", "mein", "muje",
+    "mujhe", "parso", "parson", "samachar", "taza", "taaza",
     # Hindi
-    "आज", "की", "के", "का", "क्या", "खबर", "खबरें", "ख़बर", "ख़बरें", "ताजा",
-    "ताज़ा", "दिखाओ", "न्यूज़", "न्यूज", "बताओ", "बताएं", "ब्रेकिंग", "लाइव",
-    "समाचार", "है", "हैं", "अपडेट",
+    "आज", "कल", "की", "के", "का", "क्या", "खबर", "खबरें", "ख़बर", "ख़बरें", "चाहिए",
+    "ताजा", "ताज़ा", "दिखाओ", "न्यूज़", "न्यूज", "परसों", "बताओ", "बताएं", "ब्रेकिंग",
+    "मुझे", "लाइव", "समाचार", "है", "हैं", "अपडेट",
 }
 
 _FOLLOWUP_REFERENCE_RE = re.compile(
