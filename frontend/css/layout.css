@@ -1,0 +1,9 @@
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg-canvas); color: var(--text-primary); font-family: system-ui, -apple-system, sans-serif; }
+.app-shell { display: flex; min-height: 100vh; }
+#sidebar-rail { width: 76px; flex-shrink: 0; background: var(--bg-surface); border-right: 1px solid var(--border-subtle); position: relative; }
+.main-column { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.stage { flex: 1; max-width: 960px; width: 100%; margin: 0 auto; padding: 24px 20px 120px; display: flex; flex-direction: column; gap: 20px; }
+#composer-bar { position: sticky; bottom: 0; background: linear-gradient(transparent, var(--bg-canvas) 28%); padding: 16px 20px 20px; }
+.drawer { position: fixed; top: 0; right: 0; width: 340px; max-width: 92vw; height: 100vh; background: var(--bg-surface); border-left: 1px solid var(--border-subtle); transform: translateX(100%); transition: transform 0.2s ease; z-index: 40; padding: 20px; overflow-y: auto; }
+.drawer.open { transform: translateX(0); }

@@ -1,0 +1,7 @@
+.drawer-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+.drawer-section { margin-bottom: 20px; }
+.meta-grid { display: grid; grid-template-columns: 80px 1fr; gap: 6px 10px; font-size: 13px; }
+.meta-grid dt { color: var(--text-muted); }
+.node-list { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+.node-pill { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 6px 10px; font-family: ui-monospace, monospace; font-size: 12px; }
+.drawer-note { color: var(--text-muted); font-size: 13px; line-height: 1.5; }

@@ -1,0 +1,13 @@
+:root {
+  --bg-canvas: #0d0f12;
+  --bg-surface: #151920;
+  --bg-elevated: #1c222b;
+  --text-primary: #f3f5f8;
+  --text-muted: #9aa4b2;
+  --accent-red: #d91b24;
+  --accent-blue: #1f6feb;
+  --border-subtle: #27303f;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+}
