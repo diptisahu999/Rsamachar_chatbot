@@ -16,7 +16,7 @@ from app.agent.media import (
 )
 from app.agent.memory import build_conversation_context
 from app.agent.nodes import _extract_message_text, _split_answer_and_followups, api_executor_node, response_generator_node
-from app.agent.prompts import build_generator_system_prompt, get_today_ist_label
+from app.agent.prompts import _get_ist_period_and_greeting, build_generator_system_prompt, get_today_ist_label
 from app.core.config import Settings
 from app.core.exceptions import AppError, ExternalServiceError
 from app.main import app
@@ -675,10 +675,15 @@ def test_dynamic_followups_relative_time_content_and_ist_prompt():
     assert answer == "Here are today's highlights."
     assert followups == ["What happened in Kutch?", "Why was parole cancelled?", "Show markets"]
 
-    # IST date injected into prompt
+    # IST date & time-of-day injected into prompt
     prompt = build_generator_system_prompt("Reply in Hinglish.")
     assert get_today_ist_label() in prompt
+    assert "IST (" in prompt
     assert "FOLLOWUPS:" in prompt
+    assert _get_ist_period_and_greeting(9) == ("morning", "Good morning")
+    assert _get_ist_period_and_greeting(16) == ("afternoon", "Good afternoon")
+    assert _get_ist_period_and_greeting(19) == ("evening", "Good evening")
+    assert _get_ist_period_and_greeting(23) == ("night", "Good evening")
 
     # Relative time formatting
     import time

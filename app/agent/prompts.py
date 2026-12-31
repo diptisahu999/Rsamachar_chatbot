@@ -21,11 +21,27 @@ def get_today_ist_label() -> str:
     return datetime.now(_IST).strftime("%d %B %Y")
 
 
+def _get_ist_period_and_greeting(hour: int) -> tuple[str, str]:
+    """Return the IST time-of-day label and matching English greeting for an hour (0-23)."""
+    if 5 <= hour < 12:
+        return "morning", "Good morning"
+    if 12 <= hour < 17:
+        return "afternoon", "Good afternoon"
+    if 17 <= hour < 21:
+        return "evening", "Good evening"
+    return "night", "Good evening"
+
+
 def build_generator_system_prompt(language_directive: str) -> str:
-    """Build the grounded newsroom system prompt with today's IST date and language rule."""
-    today = get_today_ist_label()
+    """Build the grounded newsroom system prompt with current IST date/time and language rule."""
+    now_ist = datetime.now(_IST)
+    today = now_ist.strftime("%d %B %Y")
+    current_time = now_ist.strftime("%I:%M %p")
+    period, greeting_hint = _get_ist_period_and_greeting(now_ist.hour)
     return (
         f"{RESPONSE_GENERATOR_SYSTEM_PROMPT}\n"
-        f"- Today's date (IST) is {today}. Use it when interpreting 'today'/'aaj', 'yesterday'/'kal', etc.\n"
+        f"- Today's date (IST) is {today} and current time is {current_time} IST ({period}). "
+        f"Use this when interpreting 'today'/'aaj', 'yesterday'/'kal', etc., and if you open with a time-of-day greeting, "
+        f"match {period} (e.g. '{greeting_hint}'; never say 'Good morning' outside morning hours).\n"
         f"- {language_directive}"
     )
